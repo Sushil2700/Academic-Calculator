@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Scientific Calculator</title>
+<link rel="stylesheet" href="mathlive/mathlive-fonts.css">
+<link rel="stylesheet" href="mathlive/mathlive-static.css">
+<link rel="stylesheet" href="style.css">
+<script src="mathlive/mathlive.min.js"></script>
+<body>
+<nav id="modes" aria-label="Calculation mode"></nav>
+<main>
+  <section id="screen">
+    <header id="status"></header>
+    <div id="panel"></div>
+    <div id="tape" aria-live="polite"></div>
+    <div id="entry"></div>
+  </section>
+  <div id="actions" role="toolbar" aria-label="Change or store the selected answer"></div>
+  <section id="keys" aria-label="Function keys"></section>
+</main>
+<dialog id="dialog"></dialog>
+<script src="keys.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

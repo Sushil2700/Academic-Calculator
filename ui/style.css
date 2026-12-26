@@ -1,0 +1,128 @@
+@font-face { font-family: Atkinson; src: url(fonts/atkinson.woff2) format('woff2'); font-weight: 200 800; }
+
+:root {
+  color-scheme: light dark;
+  --case: #cfd5d4;      /* the calculator body */
+  --case-deep: #bfc7c6;
+  --screen: #eef2e8;    /* an LCD with the light on it */
+  --ink: #17242a;
+  --quiet: #4c5b60;
+  --rule: #a9b4b2;
+  --key: #f4f6f4;
+  --key-edge: #98a4a3;
+  --pen: #1c3f94;       /* answers, in exam-pen blue */
+  --pen-wash: #dbe2ee;
+  --wrong: #a3261c;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --case: #2a3336; --case-deep: #20282b; --screen: #182022; --ink: #e2e9e4; --quiet: #a3b0b0;
+    --rule: #445054; --key: #3a4549; --key-edge: #171d1f; --pen: #a9c1f7; --pen-wash: #29354b; --wrong: #f09a8e;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; grid-template-columns: 148px minmax(0, 1fr); background: var(--case); color: var(--ink);
+  font: 15px/1.4 Atkinson, sans-serif; font-variant-numeric: tabular-nums; user-select: none; -webkit-user-select: none; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--pen); outline-offset: 1px; }
+
+/* Modes */
+#modes { display: flex; flex-direction: column; padding: 14px 0 14px 10px; }
+#modes button { display: flex; justify-content: space-between; border: 0; background: none; text-align: left; padding: 7px 10px; border-radius: 5px 0 0 5px; }
+#modes button:hover { background: var(--case-deep); }
+#modes button[aria-current] { background: var(--screen); font-weight: 650; }
+#modes kbd { color: var(--quiet); font-weight: 400; }
+#modes .settings { margin-top: auto; }
+
+main { display: grid; grid-template-rows: minmax(0, 1fr) auto auto; min-width: 0; height: 100vh; }
+
+/* Screen */
+#screen { display: flex; flex-direction: column; min-height: 0; background: var(--screen); }
+#status { display: flex; gap: 4px; padding: 8px 14px 4px; }
+#status button { border: 0; background: none; color: var(--quiet); padding: 2px 6px; border-radius: 3px; }
+#status button:hover { color: var(--ink); background: var(--pen-wash); }
+#status .clear { margin-left: auto; }
+#panel { overflow: auto; padding: 0 20px; }
+#panel:empty { display: none; }
+.form #panel { flex: 1; padding-bottom: 20px; }
+.form #tape, .form #entry { display: none; }
+#tape { flex: 1; overflow-y: auto; padding: 4px 20px; display: flex; flex-direction: column; }
+#tape > :first-child { margin-top: auto; }  /* fills up from the bottom, like a till roll */
+.sum { flex: none; padding: 9px 0; border-bottom: 1px solid var(--rule); }
+.sum:last-child { border-bottom: 0; }
+.sum .asked { font-size: 19px; overflow-x: auto; overflow-y: hidden; padding: 2px 0; cursor: pointer; }
+.answer { display: block; width: fit-content; max-width: 100%; margin-left: auto; padding: 4px 8px; border: 0; border-radius: 4px; background: none;
+  color: var(--pen); font-size: 25px; text-align: right; overflow-x: auto; overflow-y: hidden; }
+.answer.selected { background: var(--pen-wash); }
+.error { color: var(--wrong); text-align: right; margin: 4px 0; }
+.note { color: var(--quiet); text-align: right; margin: 2px 0 0; }
+.typed { border-bottom: 2px solid var(--ink); margin-bottom: 12px; }
+#entry { margin: 0 20px 14px; padding: 8px 0 2px; border-bottom: 2px solid var(--ink); }
+math-field, .line { display: block; width: 100%; border: 0; background: none; color: var(--ink); font-size: 30px; outline: none; padding: 4px 6px;
+  --caret-color: var(--pen); --selection-background-color: var(--pen-wash); --selection-color: var(--ink);
+  --contains-highlight-background-color: transparent; --placeholder-color: var(--quiet); --smart-fence-color: var(--quiet); }
+math-field::part(menu-toggle), math-field::part(virtual-keyboard-toggle) { display: none; }
+.empty { color: var(--quiet); padding: 14px 6px; max-width: 60ch; }
+
+/* Actions on the selected answer */
+#actions { display: flex; background: var(--case-deep); padding: 6px 10px; gap: 2px; }
+#actions button { flex: 1; border: 0; background: none; border-radius: 4px; padding: 5px 4px; display: grid; justify-items: center; line-height: 1.25; white-space: nowrap; }
+#actions button:hover { background: var(--case); }
+#actions kbd, .key kbd { color: var(--quiet); font-size: 12px; }
+kbd { font-family: inherit; }
+
+/* Function keys */
+#keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px 16px; padding: 12px 14px 14px; }
+#keys h2 { font-size: 14px; font-weight: 500; color: var(--quiet); margin: 0 0 5px; }
+#keys .extra { grid-column: 1 / -1; }
+.pad { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+.extra .pad { grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); }
+.key { height: 48px; padding: 0 2px; border: 0; border-radius: 4px; background: var(--key); box-shadow: 0 1px 0 var(--key-edge);
+  display: grid; align-content: center; justify-items: center; line-height: 1.1; overflow: hidden; }
+.key:active { transform: translateY(1px); box-shadow: none; }
+.key:hover { background: var(--pen-wash); }
+.key .ML__latex { font-size: 14px; }
+.key > span:first-child { white-space: nowrap; }
+
+/* Forms */
+.bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: end; margin: 10px 0 14px; }
+.bar.tight { gap: 4px; }
+label.field { display: grid; gap: 3px; color: var(--quiet); }
+input.cell, select, .field input { height: 34px; padding: 0 8px; border: 1px solid var(--rule); border-radius: 3px; background: var(--key); color: var(--ink); }
+input.cell { width: 92px; text-align: right; user-select: text; -webkit-user-select: text; }
+.field input.cell { width: 130px; text-align: left; }
+.do { height: 34px; padding: 0 16px; border: 0; border-radius: 4px; background: var(--pen); color: var(--screen); font-weight: 600; }
+.plain { height: 34px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 4px; background: none; }
+.plain:hover { background: var(--pen-wash); }
+.plain[aria-pressed=true] { background: var(--pen-wash); border-color: var(--pen); }
+.grid { border-collapse: collapse; }
+.grid th { font-weight: 500; color: var(--quiet); padding: 3px 8px; }
+.grid td { padding: 2px; }
+.columns { display: flex; flex-wrap: wrap; gap: 20px 48px; align-items: start; }
+.results { border-collapse: collapse; min-width: 260px; }
+.results td { border-bottom: 1px solid var(--rule); padding: 3px 0; }
+.results td:first-child { color: var(--quiet); padding-right: 24px; }
+.results .answer { font-size: 19px; }
+.values td, .values th { padding: 4px 22px 4px 4px; text-align: right; border-bottom: 1px solid var(--rule); font-size: 16px; }
+.message { font-size: 19px; color: var(--pen); }
+#panel .error, #panel .note { text-align: left; }
+.function { display: grid; grid-template-columns: 56px 1fr; align-items: center; border-bottom: 1px solid var(--rule); }
+.function math-field { font-size: 22px; }
+.sheet { border-collapse: collapse; }
+.sheet th { position: sticky; top: 0; background: var(--screen); color: var(--quiet); font-weight: 500; padding: 2px 8px; z-index: 1; }
+.sheet td { position: relative; border: 1px solid var(--rule); padding: 0; }
+.sheet input { width: 128px; height: 28px; border: 0; background: none; padding: 0 6px; user-select: text; -webkit-user-select: text; }
+.sheet .shown { position: absolute; inset: 0; background: var(--screen); display: grid; align-items: center; justify-items: end; padding: 0 6px; pointer-events: none; overflow: hidden; color: var(--pen); }
+.sheet input:focus + .shown { display: none; }
+
+dialog { border: 1px solid var(--rule); border-radius: 6px; background: var(--screen); color: var(--ink); padding: 18px 20px; min-width: 340px; max-width: 620px; max-height: 88vh; }
+dialog::backdrop { background: rgb(0 0 0 / .3); }
+dialog h2 { font-size: 18px; margin: 0 0 12px; }
+dialog .choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
+dialog .choices .key { height: auto; min-height: 52px; padding: 6px; background: var(--key); }
+dialog .choices .key span:last-child { color: var(--quiet); font-size: 13px; }
+dialog .setting { display: flex; justify-content: space-between; align-items: center; gap: 28px; padding: 4px 0; }
+dialog .bar { justify-content: end; margin: 16px 0 0; }
