@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Scientific Calculator
+Comment=Exact answers, calculus, statistics and distributions
+Exec=scientific-calculator
+Icon=local.scientific.calculator
+Categories=Utility;Calculator;
