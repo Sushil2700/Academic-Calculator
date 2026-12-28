@@ -32,7 +32,9 @@ jobs:
         timeout-minutes: 3
         run: |
           hdiutil attach -mountpoint build/mounted dist/scientific-calculator.dmg
-          "build/mounted/Scientific Calculator.app/Contents/MacOS/Scientific Calculator" --check
+          # Opened as a person would, because macOS asks for fewer permissions when a terminal starts it
+          open -W --stdout "$PWD/build/check.txt" "build/mounted/Scientific Calculator.app" --args --check
+          grep "It works" build/check.txt
 
       - name: Build for Windows
         if: runner.os == 'Windows'

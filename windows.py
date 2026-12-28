@@ -1,6 +1,7 @@
 """The window on Windows and macOS, where GTK's WebKit is not available. It shows the same page with pywebview."""
 import multiprocessing
 import os
+import socket
 import sys
 import threading
 import time
@@ -38,6 +39,7 @@ def check(window):
     for _ in range(60):
         time.sleep(1)
         if window.evaluate_js(r"selected?.latex ?? (run('\\frac{1}{3}+1'), '')") == r'\frac{4}{3}':
+            print('It works', flush=True)
             os._exit(0)
     os._exit(1)
 
@@ -46,6 +48,8 @@ def main():
     import json
     import webview
     calculations = Worker()
+    # The web server inside pywebview looks up its own name, and a Mac then asks to search the local network
+    socket.getfqdn = lambda name='': name
 
     def calc(request):
         return json.dumps(calculations.ask(json.loads(request)))
