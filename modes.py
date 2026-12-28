@@ -2,6 +2,8 @@
 
 Most modes reply with {'rows': [[label, value], ...]}, where label and value are LaTeX.
 """
+import functools
+
 import mpmath as mp
 import sympy as sp
 
@@ -52,10 +54,10 @@ def calculate(r):
 
 def calculate_one(r, text, env):
     setup = r['setup']
-    parser = engine.Parser(text)
+    parser = engine.Parser(text, line=r.get('line'))
     tokens = parser.tokens
     if tokens[:2] in (['P', 'o'], ['R', 'e']):
-        return convert_coordinates(tokens, text, env, setup)
+        return convert_coordinates(parser, env, setup)
     if 'divR' in tokens:
         cut = tokens.index('divR')
         parser.tokens = tokens[:cut]
@@ -69,7 +71,8 @@ def calculate_one(r, text, env):
     value = parser.finish(parser.sum())(env)
     if not engine.is_matrix(value) and not value.has(engine.x_symbol, engine.constant):
         value = engine.tidy(value, env)
-    reply = pack(value, setup, 'dms' if '′' in tokens and value.is_real else r.get('view', 'std'))
+    is_angle = '′' in tokens and value.is_real and not engine.FUNCTIONS.keys() & set(tokens)
+    reply = pack(value, setup, 'dms' if is_angle else r.get('view', 'std'))
     if not engine.is_matrix(value) and value.has(engine.x_symbol, engine.constant):
         reply['value'] = None
     trig = {'sin', 'cos', 'tan', 'asin', 'acos', 'atan'} & set(tokens)
@@ -78,15 +81,14 @@ def calculate_one(r, text, env):
     return reply
 
 
-def convert_coordinates(tokens, text, env, setup):
+def convert_coordinates(parser, env, setup):
     """Pol(x, y) and Rec(r, θ). Both answers go into the x and y memories."""
-    inner = engine.Parser(text)
-    inner.at = 4
-    args = [a(env) for a in inner.arguments()]
-    inner.finish(None)
+    parser.at = 4
+    args = [a(env) for a in parser.arguments()]
+    parser.finish(None)
     if len(args) != 2:
         raise CalcError('Argument ERROR')
-    if tokens[0] == 'P':
+    if parser.tokens[0] == 'P':
         first = sp.sqrt(args[0]**2 + args[1]**2)
         second = sp.atan2(args[1], args[0]) / env.to_rad if first else sp.Integer(0)
         labels = 'r', '\\theta'
@@ -99,6 +101,12 @@ def convert_coordinates(tokens, text, env, setup):
             'latex': f'{labels[0]}={latex(first, setup)},\\ {labels[1]}={latex(second, setup)}'}
 
 
+def variables(r):
+    """The letters CALC and SOLVE can ask about, leaving out the x in dx."""
+    tokens = engine.Parser(r['text'], line=r.get('line')).tokens
+    return {'names': list(dict.fromkeys(t for before, t in zip([None, *tokens], tokens) if t in VARIABLES and before != 'd'))}
+
+
 def reformat(r):
     return {'latex': latex(sp.sympify(r['value']), r['setup'], r['view'], r.get('shift', 0))}
 
@@ -106,7 +114,7 @@ def reformat(r):
 def solve(r):
     """Newton's method from the starting value, then a wider search if that fails."""
     env, unknown = make_env(r, 'calculate'), r['variable']
-    parser = engine.Parser(r['text'])
+    parser = engine.Parser(r['text'], line=r.get('line'))
     left = parser.sum()
     right = parser.sum() if parser.take('=') else lambda env: sp.Integer(0)
     parser.finish(right)
@@ -115,6 +123,7 @@ def solve(r):
         env.names[unknown] = decimal(x)
         return to_mp(left(env) - right(env))
 
+    @functools.cache
     def safe_gap(x):
         try:
             return gap(x)
@@ -124,28 +133,48 @@ def solve(r):
     root = find_root(safe_gap, to_mp(number(r, r['start'])))
     if root is None:
         raise CalcError("Can't solve. Try a different starting value")
-    root = engine.near_fraction(decimal(root))
-    return rows(r, [(unknown, root), ('L-R', decimal(mp.chop(gap(to_mp(root)), 1e-15)))])
+    # Repeated roots are only found roughly, so 1.0000002 becomes 1 if 1 fits exactly
+    guess = sp.Rational(str(root)).limit_denominator(1000)
+    is_exact = abs(root - to_mp(guess)) < 1e-5 * max(abs(root), mp.mpf('1e-4')) and safe_gap(to_mp(guess)) == 0
+    root = guess if is_exact else engine.near_fraction(decimal(root))
+    rest = gap(to_mp(root))
+    size = max(1, abs(engine.to_float(right(env))))
+    return rows(r, [(unknown, root), ('L-R', decimal(rest if abs(rest) > 1e-15 * size else 0))])
 
 
 def find_root(f, start):
-    def good(x):
-        value = f(x)
-        slope = f(x + mp.mpf('1e-8'))
-        return value is not None and slope is not None and abs(value) < 1e-12 * max(1, abs(slope - value) * 1e8)
+    def around(x, step):
+        """f at x and just either side, leaving out places where it does not exist."""
+        return [(p, value) for p in (x - step, x, x + step) if (value := f(p)) is not None]
 
-    x = start
-    for _ in range(60):  # Newton
-        h = max(1, abs(x)) * mp.mpf('1e-10')
-        here, ahead = f(x), f(x + h)
-        if here == 0:
-            return x
-        if here is None or ahead is None or ahead == here:
+    def good(x):
+        """What is left over must be small next to what a tiny step does. At a jump, as in tan(90), it is not."""
+        here, step = f(x), max(abs(x) * mp.mpf('1e-7'), mp.mpf('1e-20'))
+        return abs(here) < 0.01 * max(abs(value - here) for _, value in around(x, step))
+
+    x = best = start
+    here = least = f(x)
+    for _ in range(150):  # Newton
+        if here is None or here == 0:
             break
-        step = here * h / (ahead - here)
+        for width in ('1e-6', '1', '1e6', '1e12'):  # wide enough to see f change
+            near = around(x, (abs(x) or 1) * mp.mpf(width))
+            (a, fa), (b, fb) = near[0], near[-1]
+            if fa != fb:
+                break
+        else:
+            break
+        step = here * (b - a) / (fb - fa)
+        while abs(step) > 1e-90 and f(x - step) is None:  # stepped outside, as can happen with ln(x)
+            step /= 2
         x -= step
-        if abs(step) < mp.mpf('1e-18') * max(1, abs(x)):
-            return x if good(x) else None
+        here = f(x)
+        if here is not None and abs(here) < abs(least):
+            best, least = x, here
+        if abs(step) <= mp.mpf('1e-20') * abs(x):
+            break
+    if least == 0 and best == start or least is not None and good(best):
+        return best
     for width in (1, 10, 100, 1000):  # look for a change of sign
         points = [start + width * mp.mpf(i) / 50 for i in range(-50, 51)]
         values = [f(p) for p in points]
@@ -167,7 +196,7 @@ def find_root(f, start):
 
 def table(r):
     start, end, step = (number(r, r[k]) for k in ('start', 'end', 'step'))
-    functions = [engine.parse(text) for text in (r['f'], r['g']) if text]
+    functions = [engine.parse(text, line=r.get('line')) for text in (r['f'], r['g']) if text]
     if not functions:
         raise CalcError('Enter a function for f(x)')
     if step == 0 or (end - start) / step < 0:
@@ -457,7 +486,10 @@ def distribution(r):
         z = [(p[k] - p['μ']) / p['σ'] for k in ('Lower', 'Upper')]
         # Work in whichever tail keeps the most accuracy
         area = mp.ncdf(-z[0]) - mp.ncdf(-z[1]) if z[0] > 0 else mp.ncdf(z[1]) - mp.ncdf(z[0])
-        pairs = [('P', area)] + [(f'z_{{\\text{{{name}}}}}', value) for name, value in zip(('lower', 'upper'), z)
+        show = lambda name: latex(field[name], r['setup'], 'decimal')
+        low = f'{show("Lower")}\\le ' if r['fields']['Lower'] else ''
+        high = f'\\le {show("Upper")}' if r['fields']['Upper'] else ''
+        pairs = [(f'P({low}X{high})', area)] + [(f'z_{{\\text{{{name}}}}}', value) for name, value in zip(('lower', 'upper'), z)
                                  if r['fields'][name.title()]]
     elif kind == 'Inverse Normal':
         if not 0 < p['Area'] < 1:
@@ -488,9 +520,19 @@ def discrete(r, kind, xs, p):
             pairs.append((f'P(X={x})', chance(x)))
         else:
             below = mp.fsum(chance(k) for k in range(x))
-            here = chance(x)
-            pairs += [(f'P(X\\le {x})', below + here), (f'P(X\\ge {x})', 1 - below)]
+            above = 1 - below if below < 0.9 else upper_tail(chance, x, int(p['N']) if binomial else 10**6)
+            pairs += [(f'P(X\\le {x})', below + chance(x)), (f'P(X\\ge {x})', above)]
     return pairs
+
+
+def upper_tail(chance, x, last):
+    """Added up from x, because 1 - 0.9999... would lose a very small answer."""
+    total = mp.mpf(0)
+    for k in range(x, last + 1):
+        total += chance(k)
+        if chance(k) < total * 1e-20:
+            break
+    return total
 
 
 def critical_region(r, n, p, alpha):
@@ -518,10 +560,8 @@ BASES = {'DEC': 10, 'HEX': 16, 'BIN': 2, 'OCT': 8}
 BASE_LEVELS = [['xnor', 'xor', 'or'], ['and'], ['+', '-'], ['×', '÷']]
 
 
-def signed32(n):
-    if not -2**31 <= n < 2**32:
-        math_error()
-    return n - 2**32 if n >= 2**31 else n
+def fits(n):
+    return n if -2**31 <= n < 2**31 else math_error()
 
 
 def base_n(r):
@@ -548,8 +588,7 @@ def base_n(r):
                     'and': lambda: left & right, '+': lambda: left + right, '-': lambda: left - right,
                     '×': lambda: left * right,
                     '÷': lambda: abs(left) // abs(right) * (1 if left * right >= 0 else -1)}[op]()
-            if not -2**31 <= left < 2**31:
-                math_error()
+            fits(left)
         return left
 
     def value():
@@ -574,11 +613,11 @@ def base_n(r):
                 n, digits_base = int(token, base), base
         except (ValueError, TypeError):
             engine.syntax_error()
-        if digits_base == 10 and n >= 2**31:
+        if n > (2**31 if digits_base == 10 else 2**32 - 1):  # 2147483648 is only allowed after a minus
             math_error()
-        return signed32(n)
+        return n if digits_base == 10 or n < 2**31 else n - 2**32
 
-    n = level(0)
+    n = fits(level(0))
     if at < len(tokens):
         engine.syntax_error()
     bits = n % 2**32
@@ -619,14 +658,14 @@ def spreadsheet(r):
     for name in cells:
         if cells[name].strip():
             try:
-                shown[name] = pack(value(name), r['setup'])
+                shown[name] = pack(value(name), r['setup'], 'decimal')
             except CalcError as error:
                 shown[name] = {'latex': '\\text{ERROR}', 'value': None, 'error': str(error)}
     return {'cells': shown}
 
 
 OPERATIONS = {f.__name__: f for f in (
-    calculate, reformat, solve, table, simultaneous, polynomial, inequality, ratio, statistics,
+    calculate, variables, reformat, solve, table, simultaneous, polynomial, inequality, ratio, statistics,
     distribution, base_n, spreadsheet)}
 
 
@@ -637,7 +676,7 @@ def handle(request):
         return {'error': str(error)}
     except RecursionError:
         return {'error': 'Stack ERROR'}
-    except (ZeroDivisionError, OverflowError):
+    except ArithmeticError:  # dividing by zero, or a number too large
         return {'error': 'Math ERROR'}
     except (TypeError, ValueError, AttributeError, IndexError):
         return {'error': 'Syntax ERROR'}

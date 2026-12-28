@@ -1,22 +1,21 @@
 <!DOCTYPE html>
 <html lang="en">
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
 <title>Scientific Calculator</title>
 <link rel="stylesheet" href="mathlive/mathlive-fonts.css">
 <link rel="stylesheet" href="mathlive/mathlive-static.css">
 <link rel="stylesheet" href="style.css">
 <script src="mathlive/mathlive.min.js"></script>
 <body>
-<nav id="modes" aria-label="Calculation mode"></nav>
+<nav id="rail" aria-label="Modes"></nav>
 <main>
   <section id="screen">
     <header id="status"></header>
-    <div id="panel"></div>
-    <div id="tape" aria-live="polite"></div>
-    <div id="entry"></div>
+    <div id="view"></div>
+    <div id="page" hidden></div>
   </section>
-  <div id="actions" role="toolbar" aria-label="Change or store the selected answer"></div>
-  <section id="keys" aria-label="Function keys"></section>
+  <section id="deck" aria-label="Keys"></section>
 </main>
 <dialog id="dialog"></dialog>
 <script src="keys.js"></script>

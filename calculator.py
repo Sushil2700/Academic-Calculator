@@ -94,7 +94,7 @@ def main():
         messages.register_script_message_handler_with_reply('calc', None)
         view.load_uri((Path(__file__).resolve().parent / 'ui' / 'index.html').as_uri())
         window = Gtk.ApplicationWindow(application=app, title='Scientific Calculator',
-                                       default_width=1060, default_height=780, child=view)
+                                       default_width=1080, default_height=800, child=view)
         app.view = view
         window.present()
 

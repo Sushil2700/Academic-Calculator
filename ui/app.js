@@ -1,54 +1,73 @@
 const $ = id => document.getElementById(id);
 
 // ---------- saved state ----------
-const MODES = ['Calculate', 'Complex', 'Base-N', 'Matrix', 'Vector', 'Statistics', 'Distribution', 'Spreadsheet',
-  'Table', 'Equation', 'Inequality', 'Ratio'];
+const MODES = Object.keys(ICONS).filter(name => name !== 'Settings');
+const same = (...names) => Object.fromEntries(names.map(name => [name, name]));
+// [label, default, {saved value: what its button says}, the mode it belongs to]
 const SETTINGS = {
-  io: ['Input and output', ['MathI/MathO', 'MathI/DecimalO', 'LineI/LineO', 'LineI/DecimalO']],
-  angle: ['Angle unit', ['Deg', 'Rad', 'Gra']],
-  number: ['Number format', ['Norm 1', 'Norm 2', ...[...'0123456789'].map(n => 'Fix ' + n), ...[...'0123456789'].map(n => 'Sci ' + n)]],
-  engineer: ['Engineering symbols', ['Off', 'On']],
-  fraction: ['Fraction result', ['d/c', 'ab/c']],
-  complex: ['Complex result', ['a+bi', 'r∠θ']],
-  frequency: ['Statistics frequency column', ['Off', 'On']],
-  autoCalc: ['Spreadsheet recalculates itself', ['On', 'Off']],
-  showCell: ['Spreadsheet edit box shows', ['Formula', 'Value']],
-  complexRoots: ['Complex roots in Equation', ['On', 'Off']],
-  tableFunctions: ['Table functions', ['f(x), g(x)', 'f(x)']],
-  decimalMark: ['Decimal mark in answers', ['Dot', 'Comma']],
-  separator: ['Thousands separator', ['Off', 'On']],
+  io: ['Input and output', 'MathI/MathO', same('MathI/MathO', 'MathI/DecimalO', 'LineI/LineO', 'LineI/DecimalO')],
+  angle: ['Angle unit', 'Deg', same('Deg', 'Rad', 'Gra')],
+  number: ['Number format', 'Norm 1', same('Norm 1', 'Norm 2', 'Fix', 'Sci')], // Fix and Sci are saved with their digits, as in Fix 2
+  fraction: ['Fraction result', 'd/c', { 'ab/c': 'a b/c', 'd/c': 'd/c' }],
+  complex: ['Complex result', 'a+bi', { 'a+bi': '$a+bi', 'r∠θ': '$r\\angle\\theta' }],
+  decimalMark: ['Decimal mark in answers', 'Dot', { Dot: '1.5', Comma: '1,5' }],
+  separator: ['Thousands separator', 'Off', { Off: '1000', On: '1,000' }],
+  engineer: ['Engineering symbols', 'Off', same('Off', 'On')],
+  frequency: ['Frequency column', 'Off', same('Off', 'On'), 'Statistics'],
+  autoCalc: ['Auto recalculate', 'On', same('Off', 'On'), 'Spreadsheet'],
+  showCell: ['Edit box shows', 'Formula', { Formula: '=A1', Value: '12.1' }, 'Spreadsheet'],
+  complexRoots: ['Complex roots', 'On', same('Off', 'On'), 'Equation'],
+  tableFunctions: ['Functions', 'f(x), g(x)', { 'f(x)': '$f(x)', 'f(x), g(x)': '$f(x),\\,g(x)' }, 'Table'],
 };
 const defaults = () => ({
-  mode: 'Calculate', settings: Object.fromEntries(Object.entries(SETTINGS).map(([k, [, options]]) => [k, options[0]])),
+  mode: 'Calculate', settings: Object.fromEntries(Object.entries(SETTINGS).map(([k, [, value]]) => [k, value])),
   memory: {}, tape: {}, forms: {},
 });
 let state = { ...defaults(), ...JSON.parse(localStorage.calculator || '{}') };
 state.settings = { ...defaults().settings, ...state.settings };
-const save = () => { localStorage.calculator = JSON.stringify(state); };
+let undo = null; // the saved state from before AC, until something else changes
+const save = () => { undo = null; localStorage.calculator = JSON.stringify(state); };
 const set = name => state.settings[name];
-const isLine = () => set('io').startsWith('Line');
-const form = initial => (state.forms[state.mode] ??= initial);
+function form(initial) {
+  const f = state.forms[state.mode] ??= {};
+  for (const name in initial) f[name] ??= initial[name];
+  return f;
+}
+const isBase = () => state.mode === 'Base-N';
+const isLine = () => isBase() || set('io').startsWith('Line');
+const base = () => form({}).base ?? 'DEC';
+const mathMode = () => (state.mode === 'Complex' ? 'complex' : 'calculate');
+const isWorksheet = () => ['Calculate', 'Complex', 'Base-N', 'Matrix', 'Vector'].includes(state.mode);
 
 // ---------- helpers ----------
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
-  for (const name in props) if (name.includes('-')) node.setAttribute(name, props[name]);
-  node.append(...children.flat().filter(c => c != null));
+  for (const name in props) if (name.includes('-') && props[name] != null) node.setAttribute(name, props[name]);
+  node.append(...children.flat(Infinity).filter(c => c != null && c !== false));
   return node;
 }
 function tex(latex, tag = 'span', props = {}) {
-  const expanded = latex.replace(/\\([A-Za-z]+)/g, (all, name) => MACROS[name] ?? all);
+  let expanded = latex.replace(/\\([A-Za-z]+)/g, (all, name) => MACROS[name] ?? all);
+  if (latex.includes('\\frac')) expanded = expanded.replaceAll('\\\\', '\\\\[.5em]'); // room for fractions in a matrix
   return el(tag, { ...props, innerHTML: MathLive.convertLatexToMarkup(expanded) });
+}
+const face = text => (text[0] === '$' ? tex(text.slice(1)) : text);
+const svg = (box, path) => el('span', { innerHTML: `<svg viewBox="0 0 ${box}" aria-hidden="true">${path}</svg>` }).firstChild;
+const icon = name => el('span', { className: 'ic' }, ICONS[name][0] === '$' ? face(ICONS[name]) : svg('24 24', `<path d="${ICONS[name]}"/>`));
+// The window is WebKitGTK on Linux and pywebview elsewhere. On a Mac window.webkit exists too, but without calc
+async function send(request) {
+  if (window.webkit?.messageHandlers.calc) return webkit.messageHandlers.calc.postMessage(request);
+  if (!window.pywebview?.api?.calc) await new Promise(ready => addEventListener('pywebviewready', ready, { once: true }));
+  return pywebview.api.calc(request);
 }
 async function ask(op, request = {}) {
   const [format, digits] = set('number').split(' ');
   const setup = { ...state.settings, format, digits, engineer: set('engineer') === 'On',
     separator: set('separator') === 'On', frequency: set('frequency') === 'On' };
-  return JSON.parse(await webkit.messageHandlers.calc.postMessage(
-    JSON.stringify({ op, setup, memory: state.memory, ...request })));
+  return JSON.parse(await send(JSON.stringify({ op, setup, memory: state.memory, ...request })));
 }
 
-// ---------- answers: one is always selected, and the action bar works on it ----------
+// ---------- answers: one is always selected, and the command keys work on it ----------
 let selected = null;
 function select(answer) {
   selected?.node.classList.remove('selected');
@@ -56,7 +75,7 @@ function select(answer) {
   answer?.node.classList.add('selected');
 }
 function answerButton(reply, record = {}) {
-  const node = tex(reply.latex, 'button', { className: 'answer', tabIndex: -1 });
+  const node = tex(reply.latex, reply.value ? 'button' : 'span', { className: 'out' });
   const answer = { node, value: reply.value, latex: reply.latex, view: 'std', shift: 0, record };
   if (reply.value) node.onclick = () => select(answer);
   return answer;
@@ -76,33 +95,29 @@ const toggle = view => async () => {
   // Pressing S⇔D on something already in decimals should go the other way
   if (selected && view === 'decimal' && selected.latex === before) await show('exact');
 };
+const clearMessage = () => { $('screen').querySelector('.passing')?.remove(); ENTRY.classList.remove('wrong'); };
+const errorText = message => message.replace('ERROR', 'error');
 function complain(message) {
-  const where = document.body.classList.contains('form') ? $('panel') : $('tape');
-  where.querySelector('.error.passing')?.remove();
-  where.append(el('p', { className: 'error passing', textContent: message }));
-  where.scrollTop = where.scrollHeight;
+  clearMessage();
+  const box = el('span', { className: 'msg passing', role: 'alert', textContent: errorText(message) });
+  if (!ENTRY.isConnected) return $('status').querySelector('.space').after(box);
+  ENTRY.append(box);
+  ENTRY.classList.add('wrong');
 }
 async function addToMemory(sign) {
   if (!selected) return;
-  const reply = await ask('calculate', { mode: 'calculate', text: `M${sign}(Ans)`, memory: { ...state.memory, Ans: selected.value } });
+  const reply = await ask('calculate', { mode: mathMode(), text: `M${sign}(Ans)`, memory: { ...state.memory, Ans: selected.value } });
   if (reply.error) return complain(reply.error);
   state.memory.M = reply.answers[0].value;
   save(); drawStatus();
 }
-const ACTIONS = [
-  ['S⇔D', 'Exact or decimal', toggle('decimal')], ['a b/c', 'Mixed fraction', toggle('mixed')],
-  ['° ′ ″', 'Degrees, minutes, seconds', toggle('dms')],
-  ['ENG', 'Powers of 1000, down', () => show('eng', selected?.view === 'eng' ? selected.shift + 1 : 0)],
-  ['←ENG', 'Powers of 1000, up', () => show('eng', selected?.view === 'eng' ? selected.shift - 1 : -1)],
-  ['FACT', 'Prime factors', toggle('fact')], ['STO', 'Store in a memory', () => selected && openMemory(true)],
-  ['M+', 'Add to M', () => addToMemory('+')], ['M−', 'Subtract from M', () => addToMemory('-')],
-  ['CALC', 'Put values into an expression', openCalc], ['SOLVE', 'Solve an equation', openSolve],
-];
 
-// ---------- the entry field ----------
+// ---------- typing ----------
 // The editor writes x^2 for a one-character power; x^{2} leaves no doubt where it ends
 const braced = text => text.replace(/([\^_])([^{\\])/g, '$1{$2}');
-let target = null; // where the function keys type
+const LOG = el('div', { className: 'log', 'aria-live': 'polite' }), ENTRY = el('div', { className: 'entry' });
+let entry = null;  // the worksheet's own field
+let target = null; // where the keys type
 function mathField(value, onChange, onEnter) {
   const field = new MathfieldElement();
   field.value = value || '';
@@ -110,8 +125,7 @@ function mathField(value, onChange, onEnter) {
     Object.assign(field, { macros: { ...field.macros, ...MACROS }, inlineShortcuts: TYPED, menuItems: [],
       mathVirtualKeyboardPolicy: 'manual', smartFence: true, smartSuperscript: false, popoverPolicy: 'off' });
   }, { once: true });
-  field.addEventListener('input', () => onChange?.(braced(field.value)));
-  field.addEventListener('focusin', () => { target = field; });
+  field.addEventListener('input', () => onChange(braced(field.value)));
   field.addEventListener('keydown', event => {
     if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); onEnter(event); }
   }, { capture: true });
@@ -119,34 +133,36 @@ function mathField(value, onChange, onEnter) {
 }
 function lineField(value, onChange, onEnter) {
   const field = el('input', { className: 'line', value: value || '', spellcheck: false, autocomplete: 'off' });
-  field.oninput = () => onChange?.(field.value);
-  field.onfocus = () => { target = field; };
+  field.oninput = () => onChange(field.value);
   field.onkeydown = event => { if (event.key === 'Enter') onEnter(event); };
   return field;
 }
 const inputField = (...args) => (isLine() ? lineField : mathField)(...args);
 
-function press([label, math, line]) {
-  if (math.startsWith('menu:')) return openMenu(math.slice(5));
+function press([, math, line]) {
   if (!target?.isConnected) return;
   target.focus();
   if (target.tagName === 'MATH-FIELD') target.insert(math, { selectionMode: 'placeholder', focus: true });
-  else if (line) target.setRangeText(line, target.selectionStart, target.selectionEnd, 'end');
-  target.dispatchEvent(new Event('input'));
+  else if (line) {
+    const start = state.mode === 'Spreadsheet' && !target.value ? '=' : '';
+    target.setRangeText(start + line, target.selectionStart, target.selectionEnd, 'end');
+  }
+  target.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 let replay = 0;
 function openEntry() {
   const mode = state.mode;
-  const field = inputField(form({}).draft, text => { form({}).draft = text; save(); }, event => {
-    if (field.value.trim()) run(isLine() ? field.value : braced(field.value), event.shiftKey ? 'decimal' : 'std');
-  });
+  const field = entry = inputField(form({}).draft, text => { form({}).draft = text; save(); }, event => equals(event.shiftKey));
+  field.ariaLabel = 'Calculation';
   const back = step => {
-    const past = (state.tape[mode] || []).filter(entry => entry.line === isLine());
+    const past = (state.tape[mode] || []).filter(sum => sum.line === isLine());
     const next = Math.min(past.length, Math.max(0, replay + step));
     if (next === replay) return;
     replay = next;
-    field.value = replay ? past[past.length - replay].text : '';
+    if (replay) return reuse(past[past.length - replay]);
+    field.value = '';
+    clearMessage();
   };
   field.addEventListener('move-out', e => {
     if (e.detail.direction === 'upward') { e.preventDefault(); back(1); }
@@ -156,14 +172,36 @@ function openEntry() {
     if (e.key === 'ArrowUp') { e.preventDefault(); back(1); }
     if (e.key === 'ArrowDown') { e.preventDefault(); back(-1); }
   });
-  $('entry').replaceChildren(field);
+  ENTRY.classList.remove('wrong');
+  ENTRY.replaceChildren(field);
   target = field;
   requestAnimationFrame(() => field.focus());
 }
+function reuse(sum) {
+  clearMessage();
+  entry.value = form({}).draft = sum.text;
+  if (sum.base && sum.base !== base()) setBase(sum.base);
+  save();
+}
+function setBase(name) {
+  form({}).base = name;
+  save(); drawDeck(); drawTape();
+}
+const entryText = () => (isLine() ? entry.value : braced(entry.value)).trim();
 
+// The = key
+function equals(decimal) {
+  if (!ENTRY.isConnected) return work?.();
+  if (entryText()) run(entryText(), decimal ? 'decimal' : 'std');
+}
+async function calculate(text, view, memory) {
+  if (!isBase()) return ask('calculate', { text, view, line: isLine(), mode: state.mode.toLowerCase(), memory: { ...state.memory, ...memory }, matrices: matrices() });
+  const reply = await ask('base_n', { text, base: base() });
+  return reply.error ? reply : { answers: [{ value: reply.bases.DEC, bases: reply.bases }] };
+}
 async function run(text, view = 'std', memory = {}) {
-  const mode = state.mode, tape = (state.tape[mode] ??= []);
-  const reply = await ask('calculate', { text, view, mode: mode.toLowerCase(), memory: { ...state.memory, ...memory }, matrices: matrices() });
+  const mode = state.mode, tape = (state.tape[mode] ??= []), sum = { text, line: isLine(), base: isBase() ? base() : undefined };
+  const reply = await calculate(text, view, memory);
   replay = 0;
   if (reply.error) {
     if (state.mode === mode) complain(reply.error);
@@ -175,117 +213,118 @@ async function run(text, view = 'std', memory = {}) {
     else if (answer.value) Object.assign(state.memory, { PreAns: previous ?? '0', Ans: answer.value });
     Object.assign(state.memory, answer.store);
   }
-  tape.push({ text, line: isLine(), answers: reply.answers });
+  tape.push({ ...sum, answers: reply.answers });
   tape.splice(0, tape.length - 100);
-  form({}).draft = '';
+  (state.forms[mode] ??= {}).draft = '';
   save();
   if (state.mode !== mode) return;
-  $('entry').firstChild.value = '';
+  clearMessage();
+  entry.value = '';
   drawTape();
 }
 
+// Base-N answers follow whichever base is held down
+const inBase = bases => `\\text{${bases[base()]}}_{${{ DEC: 10, HEX: 16, BIN: 2, OCT: 8 }[base()]}}`;
 function drawTape() {
-  const tape = state.tape[state.mode] || [];
   select(null);
-  $('tape').replaceChildren(...tape.map(entry => {
-    const asked = entry.line ? el('div', { className: 'asked', textContent: entry.text }) : tex(entry.text, 'div', { className: 'asked' });
-    asked.title = 'Use this again';
-    asked.onclick = () => {
-      if (entry.line !== isLine()) return complain('This was typed with a different input setting');
-      $('entry').firstChild.value = form({}).draft = entry.text;
-      $('entry').firstChild.focus();
-    };
-    const answers = entry.answers.map(a => {
-      const answer = answerButton(a, a);
+  LOG.replaceChildren(...(state.tape[state.mode] || []).map(sum => {
+    const asked = el('button', { className: 'in', title: 'Use this again', onclick: () => {
+      if (sum.line !== isLine()) return complain('This was typed with a different input setting');
+      reuse(sum);
+      entry.focus();
+    } }, sum.line ? sum.text : tex(sum.text));
+    return el('div', { className: 'e' }, asked, sum.answers.map(a => {
+      const answer = answerButton(a.bases ? { ...a, latex: inBase(a.bases) } : a, a);
       if (a.value) select(answer);
       return [answer.node, a.note && el('p', { className: 'note', textContent: a.note })];
-    });
-    return el('article', { className: 'sum' }, asked, ...answers);
+    }));
   }));
-  if (!tape.length) $('tape').append(el('p', { className: 'empty', textContent: isLine()
-    ? 'Type a calculation on one line, such as sqrt(2)/3 or int(x^2,0,1), and press Enter.'
-    : 'Type a calculation and press Enter. / makes a fraction, ^ a power (press → to leave it), and words like sqrt, sin and int become symbols. Shift+Enter gives a decimal. The up arrow brings back earlier lines.' }));
-  $('tape').scrollTop = $('tape').scrollHeight;
+  LOG.scrollTop = LOG.scrollHeight;
 }
 
 // ---------- small form pieces ----------
-function cell(value, onChange, props = {}) {
-  const input = el('input', { className: 'cell', value: value ?? '', spellcheck: false, autocomplete: 'off', ...props });
+function cell(label, value, onChange, props = {}) {
+  const input = el('input', { value: value ?? '', spellcheck: false, autocomplete: 'off', 'aria-label': label, ...props,
+    className: `cell ${props.className ?? 'f'}` });
   input.oninput = () => { onChange(input.value); save(); };
   return input;
 }
-const field = (label, input) => el('label', { className: 'field' }, label, input);
-function choice(options, value, onChange) {
-  const box = el('select', {}, options.map(o => el('option', { textContent: o, value: o })));
+function choice(label, options, value, onChange, after = draw) {
+  const box = el('select', { 'aria-label': label }, options.map(o => el('option', { textContent: o, value: o })));
   box.value = value;
-  box.onchange = () => { onChange(box.value); save(); };
-  return box;
+  box.onchange = () => { onChange(box.value); save(); after(); };
+  return el('span', { className: 'pick' }, box, svg('10 6', '<path d="M1 1l4 4 4-4"/>'));
 }
-function buttons(options, value, onChange) {
-  return el('div', { className: 'bar tight' }, options.map(o => el('button', { className: 'plain', textContent: o,
-    'aria-pressed': String(o === value), onclick: () => { onChange(o); save(); draw(); } })));
+// Buttons with one held down. Options are a list, or {saved value: what the button says}
+function seg(label, options, value, onChange, look = '') {
+  const pairs = Array.isArray(options) ? options.map(o => [o, o]) : Object.entries(options);
+  return el('div', { className: `seg ${look}`, role: 'group', 'aria-label': label }, pairs.map(([saved, shown]) =>
+    el('button', { 'aria-pressed': String(saved === String(value)), onclick: () => {
+      onChange(saved); save(); draw();
+      if (page) $('page').querySelector(`[aria-label="${label}"] [aria-pressed=true]`).focus();
+    } }, face(shown))));
 }
-// A grid of cells. Enter moves to the next one and the last Enter works out the answer.
-function grid(data, heads, sides) {
-  return el('table', { className: 'grid' },
-    heads && el('tr', {}, sides && el('th'), heads.map(h => tex(h, 'th'))),
-    data.map((row, r) => el('tr', {}, sides && tex(sides[r], 'th'), row.map((value, c) => el('td', {},
-      cell(value, v => { data[r][c] = v; }, { 'data-row': r, 'data-col': c, 'aria-label': `Row ${r + 1}, column ${c + 1}` }))))));
-}
+const equation = (...parts) => el('div', { className: 'eq' }, parts);
+const term = (...parts) => el('span', { className: 'term' }, parts);
 const resize = (old, rows, cols) => Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => old?.[r]?.[c] ?? ''));
-const HINT = 'Boxes take expressions too, such as 2/3, sqrt(2) or pi/4.';
+const bar = (...parts) => el('div', { className: 'bar' }, parts);
+const pane = (...parts) => el('div', { className: 'pane' }, parts);
+const split = (look, left, right) => $('view').append(el('div', { className: `split ${look}` }, left, right));
 
-let work = null; // what Enter does in the current form
-const goButton = text => el('button', { className: 'do', textContent: text, onclick: () => work() });
-$('panel').addEventListener('keydown', event => {
+let work = null; // what = does in the current form
+$('view').addEventListener('keydown', event => {
   const input = event.target;
   if (!input.matches('input.cell')) return;
-  const inputs = [...$('panel').querySelectorAll('input.cell')];
+  const inputs = [...$('view').querySelectorAll('input.cell')];
   const { row, col } = input.dataset;
   const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
   if (step && row != null) {
     const next = inputs.find(i => +i.dataset.row === +row + step && i.dataset.col === col);
     if (next) { event.preventDefault(); next.focus(); next.select(); }
   } else if (event.key === 'Enter') {
+    // Enter moves to the next empty box and the last Enter works out the answer
     const next = inputs[inputs.indexOf(input) + 1];
-    if (next && !event.ctrlKey && !next.value) { next.focus(); next.select(); } else work?.();
+    if (next && !event.ctrlKey && !next.value) { next.focus(); next.select(); } else if (ENTRY.isConnected) entry.focus(); else work?.();
   }
 });
 
-function results(reply, box) {
-  box.replaceChildren();
-  if (reply.error) return box.append(el('p', { className: 'error', textContent: reply.error }));
-  if (reply.message) box.append(el('p', { className: 'message', textContent: reply.message }));
-  const list = rows => el('table', { className: 'results' }, rows.map(row => {
+const errorRow = message => el('div', { className: 'r msg', role: 'alert', textContent: errorText(message) });
+const messageRow = message => el('div', { className: 'r message' }, el('span', { textContent: message }));
+// Shows rows of answers and selects the first
+function results(reply, box, look = '') {
+  select(null);
+  if (reply.error) return box.replaceChildren(errorRow(reply.error));
+  const list = rows => el('div', { className: look }, rows.map(row => {
     const answer = answerButton(row);
     if (!selected && row.value) select(answer);
-    return el('tr', {}, tex(row.label, 'td'), el('td', {}, answer.node));
+    return el('div', { className: 'r' }, tex(row.label), answer.node);
   }));
-  select(null);
-  if (reply.fit) box.append(list(reply.fit));
-  if (reply.rows?.length) box.append(list(reply.rows));
+  box.replaceChildren(...[reply.message && messageRow(reply.message), reply.fit && list(reply.fit), list(reply.rows ?? [])].filter(Boolean));
   if (selected) state.memory.Ans = selected.value;
   save();
 }
 function solver(op, request) {
-  const box = el('div', { className: 'columns' });
+  const box = pane();
   work = async () => results(await ask(op, request()), box);
   return box;
 }
 
 // ---------- modes ----------
-const arrayMode = (kind, sizes) => () => {
-  const f = form({ which: 'A', arrays: {} });
+const arrayMode = kind => () => {
+  const f = form({}), isMatrix = kind === 'Mat';
   f.which ??= 'A'; f.arrays ??= {};
-  const shape = f.arrays[f.which] ??= resize(null, 2, kind === 'Mat' ? 2 : 1);
-  const change = (rows, cols) => { f.arrays[f.which] = resize(shape, rows, cols); save(); draw(); };
-  const size = (label, value, onChange) => field(label, choice(sizes, String(value), v => onChange(+v)));
-  $('panel').append(el('div', { className: 'bar' },
-    buttons([...'ABCD'].map(l => kind + l), kind + f.which, v => { f.which = v.slice(-1); }),
-    size(kind === 'Mat' ? 'Rows' : 'Dimensions', shape.length, n => change(n, shape[0].length)),
-    kind === 'Mat' && size('Columns', shape[0].length, n => change(shape.length, n)) || null,
-    grid(shape)));
-  work = () => $('entry').firstChild.focus();
+  const shape = f.arrays[f.which] ??= resize(null, isMatrix ? 2 : 3, isMatrix ? 2 : 1), name = kind + f.which;
+  const change = (rows, cols) => { f.arrays[f.which] = resize(shape, rows, cols); };
+  const size = (label, value, onChange) => choice(label, ['1', '2', '3', '4'], String(value), v => onChange(+v));
+  split('reg', pane(
+    bar(seg(isMatrix ? 'Matrix' : 'Vector', [...'ABCD'].map(l => kind + l), name, v => { f.which = v.slice(-1); }, 'fill')),
+    el('div', { className: 'work' },
+      isMatrix ? el('div', { className: 'size' }, size('Rows', shape.length, n => change(n, shape[0].length)), '×',
+        size('Columns', shape[0].length, n => change(shape.length, n)))
+        : seg('Dimensions', { 2: '$2', 3: '$3' }, shape.length, n => change(+n, 1)),
+      el('div', { className: 'mx', style: `grid-template-columns: repeat(${shape[0].length}, auto)` }, shape.map((row, r) => row.map((value, c) =>
+        cell(`${name} row ${r + 1} column ${c + 1}`, value, v => { shape[r][c] = v; }, { 'data-row': r, 'data-col': c })))))),
+  pane(LOG, ENTRY));
 };
 function matrices() {
   const out = {};
@@ -295,121 +334,153 @@ function matrices() {
   return out;
 }
 
-const SCREENS = {
-  Matrix: arrayMode('Mat', ['1', '2', '3', '4']),
-  Vector: arrayMode('Vct', ['2', '3']),
+const power = n => (n ? 'x' + (n > 1 ? `^${n}` : '') : '');
+const DEGREE = { 2: '$x^2', 3: '$x^3', 4: '$x^4' };
+// Boxes for the coefficients of a polynomial, ending in something like = 0
+function polynomial(f, end) {
+  f.coefs = resize([f.coefs[0] || []], 1, f.size + 1);
+  return equation(f.coefs[0].map((value, i) => term(cell('abcde'[i], value, v => { f.coefs[0][i] = v; }),
+    tex(power(f.size - i) + (i < f.size ? '+' : end)))));
+}
 
-  'Base-N'() {
-    const f = form({ base: 'DEC', text: '' });
-    const box = el('table', { className: 'results' });
-    const input = lineField(f.text, v => { f.text = v; save(); }, () => work());
-    work = async () => {
-      const reply = await ask('base_n', f);
-      select(null);
-      box.replaceChildren(...(reply.error ? [el('p', { className: 'error', textContent: reply.error })]
-        : Object.entries(reply.bases).map(([base, text]) => el('tr', {}, el('td', { textContent: base }),
-          el('td', { textContent: text, style: 'text-align:right;font-size:19px;color:var(--pen)' })))));
-    };
-    const word = w => el('button', { className: 'plain', textContent: w, onclick: () => press([w, w, ` ${w} `]) });
-    $('panel').append(buttons(['DEC', 'HEX', 'BIN', 'OCT'], f.base, v => { f.base = v; }), el('div', { className: 'typed' }, input),
-      el('div', { className: 'bar tight' }, ['and', 'or', 'xor', 'xnor', 'not', 'neg'].map(word), goButton('Work out')), box,
-      el('p', { className: 'note', textContent: 'Mix bases by putting d, h, b or o in front of a number, as in d10 + h1F. In HEX, b and d are digits, so only h and o work there.' }));
-    input.focus();
+// Small pictures of each distribution, with what it works out filled in
+const height = x => 31 - 28 * Math.exp(-(((x - 38) / 11) ** 2) / 2);
+const curve = (from, to) => Array.from({ length: 25 }, (_, i) => from + (to - from) * i / 24).map(x => `${x},${height(x).toFixed(1)}`).join(' ');
+const sketch = shapes => svg('76 34', shapes + '<path d="M1 31h74"/>');
+const bell = (from, to, mark = '') => sketch(`<polygon class="full" points="${from},31 ${curve(from, to)} ${to},31"/><polyline points="${curve(2, 74)}"/>${mark}`);
+const bars = (heights, full) => sketch(heights.map((h, i) =>
+  `<rect ${full(i) ? 'class="full"' : ''} x="${1.4 + 8.4 * i}" y="${31 - h}" width="6" height="${h}"/>`).join(''));
+const BINOMIAL = [.4, 3.2, 11.2, 22.4, 28, 22.4, 11.2, 3.2, .4], POISSON = [11.6, 25.5, 28, 20.5, 11.3, 5, 1.8, .6];
+// type: [button, picture, lines of boxes]
+const DISTRIBUTIONS = {
+  Normal: {
+    'Normal PD': ['PD', () => bell(48, 48, `<path d="M48 31V${height(48)}"/><circle class="full" cx="48" cy="${height(48)}" r="2.6"/>`), [['μ', 'σ'], ['x']]],
+    'Normal CD': ['CD', () => bell(30, 49), [['μ', 'σ'], ['Lower', 'Upper']]],
+    'Inverse Normal': ['Inverse', () => bell(2, 46, `<path stroke-width="2.5" d="M46 33V${height(46)}"/>`), [['μ', 'σ'], ['Area']]],
   },
+  Binomial: {
+    'Binomial PD': ['PD', () => bars(BINOMIAL, i => i === 5), [['N', 'p'], ['x']]],
+    'Binomial CD': ['CD', () => bars(BINOMIAL, i => i <= 5), [['N', 'p'], ['x']]],
+    'Binomial critical region': ['Critical region', () => bars(BINOMIAL, i => i < 2 || i > 6), [['N', 'p'], ['α']]],
+  },
+  Poisson: {
+    'Poisson PD': ['PD', () => bars(POISSON, i => i === 3), [['λ'], ['x']]],
+    'Poisson CD': ['CD', () => bars(POISSON, i => i <= 3), [['λ'], ['x']]],
+  },
+};
+
+const SCREENS = {
+  Matrix: arrayMode('Mat'),
+  Vector: arrayMode('Vct'),
 
   Statistics() {
     const f = form({ type: '1-Variable', data: [], estimate: '' });
     const two = f.type !== '1-Variable', freq = set('frequency') === 'On';
-    f.data = resize(f.data, Math.max(8, f.data.length), 3);
-    const used = [0, ...(two ? [1] : []), ...(freq ? [2] : [])];
-    const heads = ['x', 'y', '\\text{Freq}'];
-    const body = el('table', { className: 'grid' });
+    f.data = resize(f.data, Math.max(13, f.data.length), 3);
+    const heads = ['$x', '$y', 'Freq'], used = [0, ...(two ? [1] : []), ...(freq ? [2] : [])];
+    const body = el('tbody');
     const addRow = r => body.append(el('tr', {}, el('th', { textContent: r + 1 }), used.map(c => el('td', {},
-      cell(f.data[r][c], v => {
+      cell(`${['x', 'y', 'Freq'][c]} ${r + 1}`, f.data[r][c], v => {
         f.data[r][c] = v;
         if (r === f.data.length - 1 && r < 159) { f.data.push(['', '', '']); addRow(r + 1); }
-      }, { 'data-row': r, 'data-col': c, 'aria-label': `${heads[c]} ${r + 1}` })))));
-    body.append(el('tr', {}, el('th'), used.map(c => tex(heads[c], 'th'))));
+      }, { className: '', 'data-row': r, 'data-col': c })))));
     f.data.forEach((_, r) => addRow(r));
-    const box = solver('statistics', () => f);
-    $('panel').append(el('div', { className: 'bar' },
-      field('Calculation', choice(['1-Variable', 'y=a+bx', 'y=a+bx+cx²', 'y=a+b ln x', 'y=ae^(bx)', 'y=ab^x', 'y=ax^b', 'y=a+b/x'],
-        f.type, v => { f.type = v; draw(); })),
-      field(two ? 'Estimate from (optional)' : 'Standardise x (optional)', cell(f.estimate, v => { f.estimate = v; })),
-      goButton('Work out'),
-      el('button', { className: 'plain', textContent: freq ? 'Hide frequency' : 'Add frequency',
-        onclick: () => { state.settings.frequency = freq ? 'Off' : 'On'; save(); draw(); } }),
-      el('button', { className: 'plain', textContent: 'Clear data', onclick: () => { f.data = []; save(); draw(); } })),
-    el('div', { className: 'columns' }, body, box));
+
+    // Standardising (t) and estimating (x̂, ŷ) sit in a line of their own next to the box they start from
+    const box = el('div'), found = el('span', { className: 'found' });
+    const start = cell(two ? 'Estimate from' : 'x to standardise', f.estimate, v => { f.estimate = v; });
+    const line = el('div', { className: 'work estimate' }, two ? equation(el('span', { className: 'step', textContent: 'Estimate from' }), start, found)
+      : equation(tex('t='), el('span', { className: 'frac' }, el('span', {}, start, tex('-\\bar{x}')), tex('\\sigma_x')), found));
+    const isExtra = row => /^(t|P\(t\)|\\hat.*)$/.test(row.label);
+    work = async () => {
+      const reply = await ask('statistics', f), all = [...reply.fit ?? [], ...reply.rows ?? []];
+      results({ ...reply, fit: reply.fit?.filter(r => !isExtra(r)), rows: reply.rows?.filter(r => !isExtra(r)) }, box, 'rs');
+      found.replaceChildren(...all.filter(isExtra).map(row => term(tex(row.label === 't' ? '=' : row.label + '='), answerButton(row).node)));
+    };
+    split('half stats', pane(
+      bar(choice('Calculation', ['1-Variable', 'y=a+bx', 'y=a+bx+cx²', 'y=a+b ln x', 'y=ae^(bx)', 'y=ab^x', 'y=ax^b', 'y=a+b/x'],
+        f.type, v => { f.type = v; }),
+      el('button', { className: 'btn', textContent: 'Freq', 'aria-pressed': String(freq),
+        onclick: () => { state.settings.frequency = freq ? 'Off' : 'On'; save(); draw(); } })),
+      el('table', { className: 't data' }, el('thead', {}, el('tr', {}, el('th'), used.map(c => el('th', { className: c === 2 ? 'word' : '' }, face(heads[c]))))), body)),
+    pane(two ? [line, box] : [box, line]));
   },
 
   Distribution() {
-    const TYPES = {
-      'Normal PD': ['x', 'σ', 'μ'], 'Normal CD': ['Lower', 'Upper', 'σ', 'μ'], 'Inverse Normal': ['Area', 'σ', 'μ'],
-      'Binomial PD': ['x', 'N', 'p'], 'Binomial CD': ['x', 'N', 'p'], 'Poisson PD': ['x', 'λ'], 'Poisson CD': ['x', 'λ'],
-      'Binomial critical region': ['N', 'p', 'α'],
-    };
-    const HELP = {
-      'Normal PD': 'Height of the normal curve at x.',
-      'Normal CD': 'P(Lower < X < Upper). Leave Lower or Upper empty for a one-sided probability.',
-      'Inverse Normal': 'Finds x from a probability. Left is P(X < x), as on the Casio.',
-      'Binomial PD': 'P(X = x). Separate several x values with commas.',
-      'Binomial CD': 'P(X ≤ x), and P(X ≥ x) for the upper tail. Separate several x values with commas.',
-      'Poisson PD': 'P(X = x). Separate several x values with commas.',
-      'Poisson CD': 'P(X ≤ x), and P(X ≥ x) for the upper tail. Separate several x values with commas.',
-      'Binomial critical region': 'One-tailed regions at significance level α, such as 0.05. For a two-tailed test enter half of it.',
-    };
     const f = form({ type: 'Normal CD', values: { σ: '1', μ: '0' }, tail: 'Left' });
-    const names = TYPES[f.type];
-    const box = solver('distribution', () => ({ type: f.type, tail: f.tail,
+    const [, , lines] = Object.values(DISTRIBUTIONS).find(types => f.type in types)[f.type], names = lines.flat();
+    const isCount = /Binomial|Poisson/.test(f.type);
+    const before = {
+      Lower: '', Upper: '\\le X\\le', x: !isCount ? 'x=' : f.type.endsWith('CD') ? 'X\\le' : 'X=',
+      Area: { Left: 'P(X<x)=', Right: 'P(X>x)=', Centre: 'P(x_1<X<x_2)=' }[f.tail],
+      μ: '\\mu=', σ: '\\sigma=', α: '\\alpha=', λ: '\\lambda=', N: 'N=', p: 'p=',
+    };
+    const hint = { Lower: '−∞', Upper: '∞' };
+    const right = solver('distribution', () => ({ type: f.type, tail: f.tail,
       fields: Object.fromEntries(names.map(n => [n, f.values[n] ?? ''])) }));
-    $('panel').append(buttons(Object.keys(TYPES), f.type, v => { f.type = v; }),
-      el('p', { className: 'note', textContent: HELP[f.type] }),
-      el('div', { className: 'bar' }, names.map(n => field(n, cell(f.values[n], v => { f.values[n] = v; }))),
-        f.type === 'Inverse Normal' ? field('Tail', choice(['Left', 'Right', 'Centre'], f.tail, v => { f.tail = v; })) : null,
-        goButton('Work out')), box);
+    split('half', pane(
+      Object.entries(DISTRIBUTIONS).map(([family, types]) => el('div', { className: 'fam' }, el('span', { textContent: family }),
+        Object.entries(types).map(([type, [label, picture]]) => el('button', { className: 'dt', 'aria-pressed': String(type === f.type),
+          onclick: () => { f.type = type; save(); draw(); } }, picture(), label)))),
+      el('div', { className: 'work' }, lines.map(line => equation(line.map(n => term(before[n] && tex(before[n]),
+        cell(n, f.values[n], v => { f.values[n] = v; }, { placeholder: hint[n] ?? '', title: n === 'x' ? 'Separate several values with commas' : '',
+          className: n === 'x' && isCount ? 'f wide' : 'f' }))))),
+      f.type === 'Inverse Normal' && el('div', {}, seg('Tail', ['Left', 'Right', 'Centre'], f.tail, v => { f.tail = v; })))), right);
   },
 
   Spreadsheet() {
-    const f = form({ cells: {}, at: 'A1', fill: '' }), COLS = [...'ABCDE'];
-    const bar = el('span', { className: 'note' }), shown = {}, inputs = {};
+    const f = form({ cells: {}, at: 'A1', fill: '' }), COLS = [...'ABCDE'], ROWS = Array.from({ length: 45 }, (_, i) => i + 1);
+    const shown = {}, inputs = {}, heads = {};
+    const at = el('span', { className: 'at' }), formula = el('span', { className: 'formula' });
+    const write = (name, text) => { if (text) f.cells[name] = text; else delete f.cells[name]; save(); };
+    const recalculate = () => { if (set('autoCalc') === 'On') work(); };
+    const edit = el('input', { className: 'f code', spellcheck: false, 'aria-label': 'Formula', onchange: recalculate,
+      oninput: () => { write(f.at, edit.value); inputs[f.at].value = edit.value; },
+      onkeydown: e => { if (e.key === 'Enter') { inputs[f.at].focus(); work(); } } });
+    formula.append(edit);
+    // The line above the sheet, and the range its formula uses
     const describe = () => {
-      const text = f.cells[f.at] || '';
-      const value = shown[f.at]?.reply;
-      bar.replaceChildren(`${f.at}: `, set('showCell') === 'Value' && value ? tex(value.latex) : text, value?.error ? ` (${value.error})` : '');
+      const reply = shown[f.at], text = f.cells[f.at] || '';
+      const [, c1, r1, c2, r2] = text.toUpperCase().match(/\$?([A-E])\$?(\d+):\$?([A-E])\$?(\d+)/) ?? [];
+      at.textContent = f.at;
+      edit.value = text;
+      edit.nextSibling?.remove();
+      if (set('showCell') === 'Value' && reply) edit.after(tex(reply.latex, 'span', { className: 'shown' }));
+      for (const name in heads) heads[name].classList.toggle('hot', name === f.at[0] || name === f.at.slice(1));
+      for (const name in inputs) inputs[name].parentNode.classList.toggle('range',
+        name[0] >= c1 && name[0] <= c2 && +name.slice(1) >= +r1 && +name.slice(1) <= +r2);
+      clearMessage();
+      if (reply?.error) complain(reply.error);
     };
     work = async () => {
       const reply = await ask('spreadsheet', { cells: f.cells });
       if (reply.error) return complain(reply.error);
       for (const name in inputs) {
-        shown[name]?.node.remove();
-        delete shown[name];
-        const value = reply.cells[name];
-        if (!value) continue;
-        const node = tex('\\textstyle ' + value.latex, 'span', { className: 'shown' });
-        shown[name] = { node, reply: value };
-        inputs[name].after(node);
+        inputs[name].nextSibling?.remove();
+        shown[name] = reply.cells[name];
+        if (shown[name]) inputs[name].after(tex('\\textstyle ' + shown[name].latex, 'span', { className: 'shown' }));
       }
       describe();
     };
-    const move = (name, dc, dr) => inputs[String.fromCharCode(name.charCodeAt(0) + dc) + (+name.slice(1) + dr)]?.focus();
+    const move = (name, step) => inputs[name[0] + (+name.slice(1) + step)]?.focus();
     const makeCell = name => {
-      const input = inputs[name] = el('input', { value: f.cells[name] || '', spellcheck: false, 'aria-label': name });
-      input.oninput = () => { if (input.value) f.cells[name] = input.value; else delete f.cells[name]; save(); };
-      input.onfocus = () => { f.at = name; describe(); if (shown[name]?.reply.value) select({ ...shown[name], value: shown[name].reply.value, record: {} }); };
-      input.onchange = () => { if (set('autoCalc') === 'On') work(); };
+      const input = inputs[name] = el('input', { value: f.cells[name] || '', spellcheck: false, 'aria-label': name, onchange: recalculate });
+      input.oninput = () => { write(name, input.value); edit.value = input.value; };
+      input.onfocus = () => {
+        f.at = name;
+        describe();
+        select(shown[name]?.value ? { ...shown[name], view: 'std', shift: 0, node: input.nextSibling, record: {} } : null);
+      };
       input.onkeydown = e => {
-        const step = { Enter: [0, 1], ArrowDown: [0, 1], ArrowUp: [0, -1] }[e.key];
-        if (step) { e.preventDefault(); move(name, ...step); }
+        const step = { Enter: 1, ArrowDown: 1, ArrowUp: -1 }[e.key];
+        if (step) { e.preventDefault(); move(name, step); }
       };
       return el('td', {}, input);
     };
     // Fill copies a formula over a range, shifting references that are not fixed with $
-    const fill = cell(f.fill, v => { f.fill = v; }, { placeholder: 'B2:B10' });
-    fill.onkeydown = e => { if (e.key === 'Enter') { e.stopPropagation(); doFill(); } };
     const doFill = () => {
       const range = f.fill.toUpperCase().match(/^([A-E])(\d+):([A-E])(\d+)$/), source = f.cells[f.at];
-      if (!range || !source || +range[4] > 45) return complain('Select a cell with something in it, then give a range such as B2:B10');
+      if (!range || !source || +range[4] > 45) return complain('Pick a cell with something in it, then a range such as B2:B10');
       const [c1, r1, c2, r2] = [range[1].charCodeAt(0), +range[2], range[3].charCodeAt(0), +range[4]];
       for (let c = c1; c <= c2; c++) for (let r = r1; r <= r2; r++)
         f.cells[String.fromCharCode(c) + r] = !source.startsWith('=') ? source
@@ -418,97 +489,81 @@ const SCREENS = {
             + fixR + (fixR ? row : +row + r - +f.at.slice(1)));
       save(); draw();
     };
-    $('panel').append(el('div', { className: 'bar' }, field('Copy the selected cell to', fill),
-      el('button', { className: 'plain', textContent: 'Fill', onclick: doFill }),
-      set('autoCalc') === 'Off' ? goButton('Recalculate') : null,
-      el('button', { className: 'plain', textContent: 'Clear sheet', onclick: () => { f.cells = {}; save(); draw(); } }), bar),
-    el('p', { className: 'note', textContent: 'Start a formula with =, as in =A1*2 or =Sum(A1:A5). Mean, Min and Max work too.' }),
-    el('table', { className: 'sheet' }, el('tr', {}, el('th'), COLS.map(c => el('th', { textContent: c }))),
-      Array.from({ length: 45 }, (_, i) => el('tr', {}, el('th', { textContent: i + 1 }), COLS.map(c => makeCell(c + (i + 1)))))));
+    const fill = el('input', { className: 'f code range', value: f.fill, placeholder: 'B2:B10', spellcheck: false, 'aria-label': 'Range to fill',
+      oninput: () => { f.fill = fill.value; save(); }, onkeydown: e => { if (e.key === 'Enter') doFill(); } });
+    $('view').append(bar(at, formula, fill, el('button', { className: 'btn', textContent: 'Fill', onclick: doFill })),
+      el('div', { className: 'sheet' }, el('table', { className: 't' },
+        el('thead', {}, el('tr', {}, el('th'), COLS.map(c => heads[c] = el('th', { textContent: c })))),
+        el('tbody', {}, ROWS.map(r => el('tr', {}, heads[r] = el('th', { textContent: r }), COLS.map(c => makeCell(c + r))))))));
     work();
+    inputs[f.at].focus();
   },
 
   Table() {
     const f = form({ start: '1', end: '5', step: '1' });
     const two = set('tableFunctions') !== 'f(x)', key = isLine() ? 'line' : 'math';
     const text = (f[key] ??= { f: '', g: '' });
-    const box = el('div');
+    const box = pane();
     work = async () => {
-      const reply = await ask('table', { ...f, f: text.f, g: two ? text.g : '' });
-      box.replaceChildren(reply.error ? el('p', { className: 'error', textContent: reply.error })
-        : el('table', { className: 'grid values' }, el('tr', {}, reply.head.map(h => tex(h, 'th'))),
-          reply.table.map(row => el('tr', {}, row.map(v => tex(v, 'td'))))));
+      const reply = await ask('table', { ...f, line: isLine(), f: text.f, g: two ? text.g : '' });
+      box.replaceChildren(reply.error ? errorRow(reply.error)
+        : el('table', { className: 't ans' }, el('thead', {}, el('tr', {}, reply.head.map(h => tex(h, 'th')))),
+          el('tbody', {}, reply.table.map(row => el('tr', {}, row.map(v => tex(v, 'td')))))));
     };
-    const editor = name => el('div', { className: 'function' }, tex(`${name}(x)=`), inputField(text[name], v => { text[name] = v; save(); }, () => work()));
+    const editor = name => el('div', { className: 'entry' }, tex(`${name}(x)=`), inputField(text[name], v => { text[name] = v; save(); }, () => work()));
+    const limit = name => cell(name[0].toUpperCase() + name.slice(1), f[name], v => { f[name] = v; });
     const first = editor('f');
-    $('panel').append(first, two ? editor('g') : null,
-      el('div', { className: 'bar' }, ['start', 'end', 'step'].map(n => field(n[0].toUpperCase() + n.slice(1), cell(f[n], v => { f[n] = v; }))), goButton('Make table')), box);
+    split('half functions', pane(first, two && editor('g'), el('div', { className: 'work' },
+      equation(limit('start'), tex('\\le x\\le'), limit('end'), el('span', { className: 'step', textContent: 'step' }), limit('step')))), box);
+    target = first.lastChild;
     setTimeout(() => first.lastChild.focus(), 50);
   },
 
   Equation() {
     const f = form({ type: 'Polynomial', size: 2, coefs: [], grid: [] });
-    const polynomial = f.type === 'Polynomial', letters = [...'abcde'];
-    f.coefs = resize([f.coefs[0] || []], 1, f.size + 1);
+    const isPoly = f.type === 'Polynomial', letters = [...'xyzt'].slice(0, f.size);
     f.grid = resize(f.grid, f.size, f.size + 1);
-    const power = n => (n ? 'x' + (n > 1 ? `^${n}` : '') : '');
-    const box = polynomial ? solver('polynomial', () => ({ coefs: f.coefs[0] })) : solver('simultaneous', () => ({ grid: f.grid }));
-    $('panel').append(el('div', { className: 'bar' },
-      buttons(['Polynomial', 'Simultaneous'], f.type, v => { f.type = v; }),
-      field(polynomial ? 'Degree' : 'Unknowns', choice(['2', '3', '4'], String(f.size), v => { f.size = +v; draw(); }))),
-    ...polynomial
-      ? [tex(letters.slice(0, f.size + 1).map((l, i) => l + power(f.size - i)).join('+') + '=0', 'p'), grid(f.coefs, letters.slice(0, f.size + 1))]
-      : [grid(f.grid, [...[...'xyzt'].slice(0, f.size), '='])],
-    el('div', { className: 'bar' }, goButton('Solve'), el('span', { className: 'note', textContent: HINT })), box);
+    const box = isPoly ? solver('polynomial', () => ({ coefs: f.coefs[0] })) : solver('simultaneous', () => ({ grid: f.grid }));
+    const rows = isPoly ? polynomial(f, '=0') : f.grid.map((row, r) => equation(row.map((value, c) =>
+      term(cell(c < f.size ? `${letters[c]} coefficient, equation ${r + 1}` : `Constant, equation ${r + 1}`, value, v => { row[c] = v; }, { 'data-row': r, 'data-col': c }),
+        c < f.size && tex(letters[c] + (c < f.size - 1 ? '+' : '='))))));
+    split('', pane(bar(seg('Equation type', ['Polynomial', 'Simultaneous'], f.type, v => { f.type = v; }),
+      seg(isPoly ? 'Degree' : 'Unknowns', isPoly ? DEGREE : { 2: '$x\\,y', 3: '$x\\,y\\,z', 4: '$x\\,y\\,z\\,t' }, f.size, v => { f.size = +v; })),
+    el('div', { className: `work ${f.size === 4 ? 'tight' : ''}` }, rows)), box);
   },
 
   Inequality() {
     const f = form({ size: 2, sign: '>', coefs: [] });
-    f.coefs = resize([f.coefs[0] || []], 1, f.size + 1);
-    const letters = [...'abcde'].slice(0, f.size + 1);
-    const power = n => (n ? 'x' + (n > 1 ? `^${n}` : '') : '');
     const box = solver('inequality', () => ({ coefs: f.coefs[0], sign: f.sign }));
-    $('panel').append(el('div', { className: 'bar' }, field('Degree', choice(['2', '3', '4'], String(f.size), v => { f.size = +v; draw(); })),
-      buttons(['>', '<', '≥', '≤'], f.sign, v => { f.sign = v; })),
-    tex(letters.map((l, i) => l + power(f.size - i)).join('+') + f.sign.replace('≥', '\\ge ').replace('≤', '\\le ') + '0', 'p'),
-    grid(f.coefs, letters), el('div', { className: 'bar' }, goButton('Solve'), el('span', { className: 'note', textContent: HINT })), box);
+    split('', pane(bar(seg('Degree', DEGREE, f.size, v => { f.size = +v; }),
+      seg('Relation', { '>': '$>', '<': '$<', '≥': '$\\ge', '≤': '$\\le' }, f.sign, v => { f.sign = v; })),
+    el('div', { className: `work ${f.size === 4 ? 'tight' : ''}` },
+      polynomial(f, f.sign.replace('≥', '\\ge ').replace('≤', '\\le ') + '0'))), box);
   },
 
   Ratio() {
-    const f = form({ type: 'A:B = X:D', known: [['', '', '']] });
-    const heads = f.type === 'A:B = X:D' ? ['A', 'B', 'D'] : ['A', 'B', 'C'];
+    const f = form({ type: 'A:B = X:D', known: [['', '', '']] }), first = f.type === 'A:B = X:D';
     const box = solver('ratio', () => ({ type: f.type, known: f.known[0] }));
-    $('panel').append(buttons(['A:B = X:D', 'A:B = C:X'], f.type, v => { f.type = v; }), grid(f.known, heads),
-      el('div', { className: 'bar' }, goButton('Find X')), box);
+    const known = i => cell(['A', 'B', first ? 'D' : 'C'][i], f.known[0][i], v => { f.known[0][i] = v; });
+    split('', pane(bar(seg('Unknown', { 'A:B = X:D': '$A:B=X:D', 'A:B = C:X': '$A:B=C:X' }, f.type, v => { f.type = v; })),
+      el('div', { className: 'work' }, equation(known(0), tex(':'), known(1), tex('='),
+        first ? [tex('X', 'span', { className: 'unknown' }), tex(':'), known(2)] : [known(2), tex(':'), tex('X', 'span', { className: 'unknown' })]))), box);
   },
 };
 
 // ---------- dialogs ----------
 function openDialog(title, ...content) {
-  $('dialog').replaceChildren(el('h2', { textContent: title }), ...content.flat().filter(Boolean));
+  $('dialog').replaceChildren(el('h2', { textContent: title }), ...content);
   $('dialog').onkeydown = null;
   $('dialog').showModal();
 }
 const closeDialog = () => $('dialog').close();
 $('dialog').onclick = event => { if (event.target === $('dialog')) closeDialog(); };
 $('dialog').onclose = () => target?.isConnected && target.focus();
-const closeButton = () => el('button', { className: 'plain', textContent: 'Close', onclick: closeDialog });
+const dialogButtons = (...more) => el('div', { className: 'buttons' }, el('button', { className: 'btn', textContent: 'Close', onclick: closeDialog }), more);
 
-function keyButton(key, after) {
-  const [label, , line, name, typed] = key;
-  return el('button', { className: 'key', tabIndex: -1, title: name ? name + (typed ? `. Type ${typed}` : '') : '',
-    onmousedown: e => e.preventDefault(), onclick: () => { after?.(); press(key); } },
-  tex(label), after ? name && el('span', { textContent: name }) : typed && el('kbd', { textContent: isLine() ? line : typed }));
-}
-function openMenu(name) {
-  if (name === 'memory') return openMemory(false);
-  const [title, keys] = MENUS[name];
-  const usable = keys.filter(k => !isLine() || k[2]);
-  openDialog(title, el('div', { className: 'choices' }, usable.map(k => keyButton(k, closeDialog))),
-    !usable.length && el('p', { textContent: 'These need textbook input. Change Input and output in Settings.' }),
-    el('div', { className: 'bar' }, closeButton()));
-}
 async function openMemory(storing) {
+  if (storing && !selected) return;
   const value = selected?.value, names = [...'ABCDEFMxy'];
   const replies = await Promise.all(names.map(n => ask('reformat', { value: state.memory[n] || '0', view: 'std' })));
   const use = name => {
@@ -518,38 +573,15 @@ async function openMemory(storing) {
     save(); drawStatus();
   };
   openDialog(storing ? 'Store the answer in' : 'Memories', el('div', { className: 'choices' }, names.map((n, i) =>
-    el('button', { className: 'key', onclick: () => use(n) }, tex(n), tex(replies[i].latex || '0')))),
-  el('div', { className: 'bar' }, storing ? null : el('button', { className: 'plain', textContent: 'Clear all',
-    onclick: () => { state.memory = {}; save(); closeDialog(); drawStatus(); } }), closeButton()));
+    el('button', { className: 'btn', onclick: () => use(n) }, tex(n), tex(replies[i].latex || '0')))),
+  dialogButtons(!storing && el('button', { className: 'btn', textContent: 'Clear all',
+    onclick: () => { state.memory = {}; save(); closeDialog(); drawStatus(); } })));
   $('dialog').onkeydown = e => { if (names.includes(e.key)) { e.preventDefault(); use(e.key); } };
 }
-// Letters used as variables, ignoring commands such as \frac and names such as MatA
-const variablesIn = text => [...new Set(text.replace(/\\(operatorname|mathrm)\{[^}]*\}|\\[A-Za-z]+|d\s*x\b|[A-Za-z]{2,}(?=\()|Pol|Rec|Ans/g, ' ').match(/[A-FMxy]/g) || [])];
-const currentText = () => {
-  const text = target?.isConnected && (isLine() ? target.value : braced(target.value)).trim();
-  if (!text) complain('Type an expression first');
-  return text;
-};
-function openCalc() {
-  if (state.mode === 'Base-N') return;
-  const text = currentText();
-  if (!text) return;
-  const names = variablesIn(text), values = {};
-  if (!names.length) return complain('CALC needs an expression with a letter in it, such as x^2 + A');
-  const go = async () => {
-    for (const n of names) {
-      const reply = await ask('calculate', { text: values[n] || '0', mode: 'calculate' });
-      if (reply.error) return complain(`${n}: ${reply.error}`), closeDialog();
-      state.memory[n] = reply.answers[0].value;
-    }
-    closeDialog();
-    run(text);
-  };
-  ask4(names, values, go, 'Values for the letters', 'Work out');
-}
-function ask4(names, values, go, title, button, extra) {
-  openDialog(title, el('div', { className: 'bar', style: 'justify-content:start;margin:0' }, extra, names.map(n => field(n, cell('', v => { values[n] = v; })))),
-    el('div', { className: 'bar' }, closeButton(), el('button', { className: 'do', textContent: button, onclick: go })));
+const variablesIn = async text => (await ask('variables', { text, line: isLine() })).names;
+function askValues(names, values, go, title, button, extra) {
+  openDialog(title, equation(extra, names.map(n => term(n.length > 1 ? n : tex(n + '='), cell(n, '', v => { values[n] = v; })))),
+    dialogButtons(el('button', { className: 'btn main', textContent: button, onclick: go })));
   $('dialog').querySelector('input').focus();
   $('dialog').onkeydown = e => {
     if (e.key !== 'Enter' || e.target.tagName === 'BUTTON') return;
@@ -557,82 +589,242 @@ function ask4(names, values, go, title, button, extra) {
     next ? next.focus() : go();
   };
 }
-function openSolve() {
-  if (state.mode !== 'Calculate') return complain('SOLVE works in Calculate mode');
-  const text = currentText();
-  if (!text) return;
-  const names = variablesIn(text), values = {};
-  if (!names.length) return complain('SOLVE needs an equation with a letter in it, such as x^2 = 2x + 3');
+async function openCalc() {
+  const text = entryText(), names = await variablesIn(text), values = {};
+  if (!names.length) return complain('CALC needs an expression with a letter in it');
+  askValues(names, values, async () => {
+    for (const n of names) {
+      const reply = await ask('calculate', { text: values[n] || '0', line: true, mode: mathMode() });
+      if (reply.error) return complain(`${n}: ${reply.error}`), closeDialog();
+      state.memory[n] = reply.answers[0].value;
+    }
+    closeDialog();
+    run(text);
+  }, 'Values for the letters', 'Work out');
+}
+async function openSolve() {
+  const text = entryText(), names = await variablesIn(text), values = {}, from = 'Start searching from';
+  if (!names.length) return complain('SOLVE needs an equation with a letter in it');
   let variable = names.includes('x') ? 'x' : names[0];
   const go = async () => {
-    const reply = await ask('solve', { text, variable, start: values['Start searching from'] || '0' });
+    const reply = await ask('solve', { text, line: isLine(), variable, start: values[from] || '0' });
     closeDialog();
     if (reply.error) return complain(reply.error);
     const [root, gap] = reply.rows;
     state.memory[variable] = state.memory.Ans = root.value;
-    (state.tape.Calculate ??= []).push({ text, line: isLine(), answers: [{ ...root, latex: root.latex,
+    (state.tape.Calculate ??= []).push({ text, line: isLine(), answers: [{ ...root,
       note: `Solution for ${variable}.${gap.latex === '0' ? '' : ' The two sides still differ slightly, so check this answer.'} There may be others: try another starting value.` }] });
-    $('entry').firstChild.value = form({}).draft = '';
+    entry.value = form({}).draft = '';
     save(); drawTape();
   };
-  ask4(['Start searching from'], values, go, 'Solve', 'Solve', field('Find', choice(names, variable, v => { variable = v; })));
+  const find = choice('Find', names, variable, v => { variable = v; }, () => {});
+  askValues([from], values, go, 'Solve', 'Solve', term('Find', find));
 }
-function openSettings() {
-  openDialog('Settings', Object.entries(SETTINGS).map(([key, [label, options]]) => el('label', { className: 'setting' }, label,
-    choice(options, set(key), v => { state.settings[key] = v; save(); draw(); }))),
-  el('div', { className: 'bar' }, el('button', { className: 'plain', textContent: 'Restore defaults',
-    onclick: () => { state.settings = defaults().settings; save(); draw(); openSettings(); } }), closeButton()));
+
+// ---------- key deck ----------
+// Every key is a pair: what it does, and its second function on SHIFT
+let shift = false; // SHIFT was pressed, or Shift has been held for a moment
+function setShift(on) {
+  shift = on;
+  document.body.classList.toggle('shifted', on);
+}
+const typing = ([shown, math, line, name, typed]) => ({ shown, name, tip: (typed && isLine() ? line : typed) || name, off: isLine() && !line, run: () => press([shown, math, line]) });
+function pressKey(main, alt, shifted) {
+  const key = shifted && alt ? alt : main;
+  setShift(false);
+  if (!key.off) key.run();
+}
+function key(main, alt, look = '', legend = true) {
+  return el('div', { className: 'k' },
+    legend && (alt ? el('button', { className: 'alt', tabIndex: -1, disabled: !!alt.off, 'aria-label': alt.name || null, 'data-tip': alt.tip,
+      onclick: () => pressKey(alt) }, face(alt.shown)) : el('span', { className: 'alt' })),
+    el('button', { className: `cap ${look}`, tabIndex: -1, disabled: !!main.off, 'aria-label': main.name || null, 'data-tip': main.tip,
+      'aria-pressed': main.held, onclick: event => pressKey(main, alt, shift || event.shiftKey) },
+    face(main.shown), main.f && el('span', { className: 'fk', textContent: main.f })));
+}
+// Types a degree sign while there is something to put it on, otherwise converts the answer
+function degrees() {
+  const isTyping = target?.isConnected && target.value && !(selected && target.matches('.cell, .sheet input'));
+  if (isTyping) press(DEGREES); else toggle('dms')();
+}
+function commands() {
+  const off = isBase(), offCalc = !isWorksheet() || off;
+  const command = (shown, name, run, isOff) => ({ shown, name, tip: name, run, off: isOff });
+  return [
+    [command('S⇔D', 'Exact or decimal', toggle('decimal'), off), command('a b/c', 'Mixed fraction', toggle('mixed'), off)],
+    [command('° ′ ″', DEGREES[3], degrees, off), command('FACT', 'Prime factors', toggle('fact'), off)],
+    [command('ENG', 'Powers of 1000, down', () => show('eng', selected?.view === 'eng' ? selected.shift + 1 : 0), off),
+      command('←ENG', 'Powers of 1000, up', () => show('eng', selected?.view === 'eng' ? selected.shift - 1 : -1), off)],
+    // In Base-N the letters are digits, so memories cannot be used there
+    [command('STO', 'Store in a memory', () => openMemory(true)), command('Mem', 'Memories', () => openMemory(false), off)],
+    [command('M+', 'Add to M', () => addToMemory('+')), command('M−', 'Subtract from M', () => addToMemory('-'))],
+    [command('CALC', 'Put values into an expression', openCalc, offCalc), command('SOLVE', 'Solve an equation', openSolve, state.mode !== 'Calculate')],
+  ].map(([main, alt], i) => [{ ...main, f: `F${i + 1}` }, alt]);
+}
+const hasPad = () => (isWorksheet() && !isBase()) || state.mode === 'Table';
+function drawDeck() {
+  const own = MODE_KEYS[state.mode], rows = [];
+  if (isBase()) rows.push(el('div', { className: 'row' },
+    Object.entries({ DEC: 'd', HEX: 'h', BIN: 'b', OCT: 'o' }).map(([name, letter]) => key(
+      { shown: name, held: String(name === base()), run: () => setBase(name) },
+      // In HEX, d and b are digits
+      { shown: letter, off: base() === 'HEX' && 'db'.includes(letter), run: () => press([, , letter]) }, name === base() ? 'down' : '')),
+    ['and', 'or', 'xor', 'xnor', 'not', 'neg'].map(word => key(typing([word, , ` ${word} `])))));
+  if (own) rows.push(el('div', { className: `row flat ${state.mode}` }, own.map(k => key(typing(k), null, '', false))));
+  rows.push(el('div', { className: 'row cmd' }, commands().map(pair => key(...pair))));
+  if (hasPad()) {
+    const front = [key({ shown: 'SHIFT', run: () => {} }, null, 'sh'), key({ shown: 'OPTN', tip: 'F7', run: toggleOptn }, null, 'op')];
+    front[0].lastChild.onclick = () => setShift(!shift);
+    PAD.forEach((row, i) => rows.push(el('div', { className: 'row' }, front[i], row.map(([main, alt]) => key(typing(main), alt && typing(alt))))));
+  }
+  $('deck').className = hasPad() ? '' : isBase() ? 'base' : 'one';
+  $('deck').replaceChildren(el('div', { className: 'rows' }, rows), el('div', { className: 'side' }, key(...CLEAR, 'ac'), el('button', { className: 'go', tabIndex: -1, 'aria-label': 'Equals',
+    onclick: event => { const decimal = shift || event.shiftKey; setShift(false); equals(decimal); } }, '=', svg('18 14', '<path d="M16 1.5v6H2.5M7 3L2.5 7.500 7 12"/>'))));
+}
+
+// ---------- OPTN: a list of groups, and the keys in the open group ----------
+const PICKS = '123456789ABCD';
+let optn = null; // the open group, and whether the next number picks a group or a key
+function toggleOptn() {
+  optn = !optn && hasPad() ? { group: 'Hyperbolic', inside: false } : null;
+  drawOptn();
+}
+function pickOptn(i) {
+  const group = Object.keys(OPTN)[i], item = OPTN[optn.group][i];
+  if (!optn.inside) {
+    if (group) optn = { group, inside: true };
+  } else if (item && !typing(item).off) {
+    optn = null;
+    press(item);
+  }
+  drawOptn();
+}
+function drawOptn() {
+  $('optn')?.remove();
+  $('deck').querySelector('.op')?.classList.toggle('down', !!optn);
+  if (!optn) return;
+  const entryRow = ENTRY.isConnected && ENTRY;
+  const item = (i, shown, props) => el('button', { tabIndex: -1, ...props }, el('span', { className: 'n', textContent: PICKS[i] }), face(shown));
+  $('screen').append(el('div', { id: 'optn', style: `left: ${entryRow ? entryRow.offsetLeft : 0}px; bottom: ${entryRow ? entryRow.offsetHeight : 0}px` },
+    el('div', {}, Object.keys(OPTN).map((group, i) => item(i, group, { className: group === optn.group ? 'on' : '',
+      onclick: () => { optn = { group, inside: true }; drawOptn(); } }))),
+    el('div', {}, OPTN[optn.group].map((k, i) => item(i, k[0], { title: k[3], disabled: typing(k).off,
+      onclick: () => { optn.inside = true; pickOptn(i); } })))));
+}
+
+// ---------- MENU and Settings, which cover the display ----------
+let page = null;
+const PAGES = {
+  Menu: () => el('nav', { className: 'tiles', 'aria-label': 'Modes' }, MODES.map((mode, i) => el('button', {
+    className: `tile ${mode === state.mode ? 'on' : ''}`, onclick: () => go(mode) }, icon(mode), mode, el('span', { className: 'ix', textContent: PICKS[i] })))),
+  Settings: () => {
+    const digits = /^(Fix|Sci) (\d)/.exec(set('number'));
+    const setting = ([name, [label, , options, mode]]) => el('div', { className: 'setrow' }, el('span', {}, mode && icon(mode), label),
+      name !== 'number' ? seg(label, options, set(name), v => { state.settings[name] = v; }, name === 'io' ? 'two' : '')
+        : term(digits && choice('Digits', [...'0123456789'], digits[2], v => { state.settings.number = `${digits[1]} ${v}`; }),
+          seg(label, options, digits ? digits[1] : set('number'), v => { state.settings.number = /\d/.test(v) ? v : `${v} ${digits ? digits[2] : 2}`; })));
+    const all = Object.entries(SETTINGS);
+    return el('div', { className: 'sets' }, el('div', {}, all.filter(([, s]) => !s[3]).map(setting)), el('div', {}, all.filter(([, s]) => s[3]).map(setting)));
+  },
+};
+function openPage(name) {
+  page = name === page ? null : name;
+  optn = null;
+  drawOptn(); drawPage();
+  if (!page && target?.isConnected) target.focus();
+}
+function drawPage() {
+  $('page').hidden = !page;
+  $('view').hidden = $('deck').hidden = !!page;
+  $('page').replaceChildren(...page ? [PAGES[page]()] : []);
+  $('rail').replaceChildren(el('button', { className: `menu ${page === 'Menu' ? 'on' : ''}`, onclick: () => openPage('Menu') }, 'MENU'),
+    ...MODES.map((mode, i) => el('button', { className: !page && mode === state.mode ? 'on' : '', title: mode, 'aria-label': mode, onclick: () => go(mode) },
+      icon(mode), el('span', { className: 'ix', textContent: PICKS[i] }))),
+    el('button', { className: `cog ${page === 'Settings' ? 'on' : ''}`, title: 'Settings', 'aria-label': 'Settings', onclick: () => openPage('Settings') }, icon('Settings')));
+  drawStatus();
 }
 
 // ---------- drawing ----------
-function drawStatus() {
-  const cycle = () => { const o = SETTINGS.angle[1]; state.settings.angle = o[(o.indexOf(set('angle')) + 1) % 3]; save(); drawStatus(); };
-  $('status').replaceChildren(el('button', { textContent: set('angle'), title: 'Change angle unit', onclick: cycle }),
-    el('button', { textContent: set('number'), title: 'Number format', onclick: openSettings }),
-    el('button', { textContent: set('io'), title: 'Input and output', onclick: openSettings }),
-    state.memory.M && state.memory.M !== '0' ? el('button', { textContent: 'M', title: 'M holds a value', onclick: () => openMemory(false) }) : '',
-    SCREENS[state.mode] && !['Matrix', 'Vector'].includes(state.mode) ? ''
-      : el('button', { className: 'clear', textContent: 'Clear history', onclick: () => { state.tape[state.mode] = []; save(); drawTape(); } }));
+// AC empties the current mode, keeping its choices, the matrices and the memories
+const KEPT = ['type', 'size', 'sign', 'tail', 'base', 'which', 'arrays'];
+function clearAll() {
+  const before = undo ?? JSON.stringify(state); // a second AC must not lose what the first one cleared
+  state.tape[state.mode] = [];
+  state.forms[state.mode] = Object.fromEntries(Object.entries(form({})).filter(([name]) => KEPT.includes(name)));
+  replay = 0;
+  save(); draw();
+  undo = before;
 }
-function drawKeys() {
-  const typing = ['Calculate', 'Complex', 'Matrix', 'Vector', 'Table'].includes(state.mode);
-  $('keys').hidden = !typing;
-  $('keys').style.display = typing ? '' : 'none';
-  const usable = keys => keys.filter(k => !isLine() || k[2] || k[1].startsWith('menu:'));
-  const group = (title, keys, extra) => el('div', { className: extra ? 'extra' : '' }, title && el('h2', { textContent: title }),
-    el('div', { className: 'pad' }, usable(keys).map(k => keyButton(k))));
-  $('keys').replaceChildren(...(MODE_KEYS[state.mode.toLowerCase()] ? [group('', MODE_KEYS[state.mode.toLowerCase()], true)] : []),
-    ...Object.entries(KEYS).map(([title, keys]) => group(title, keys)));
+function undoClear() {
+  if (!undo) return;
+  state = JSON.parse(undo);
+  save(); draw();
+}
+const CLEAR = [{ shown: 'AC', name: 'Clear everything', tip: 'Clear everything. Memories stay', f: 'Esc', run: clearAll },
+  { shown: 'Undo', name: 'Undo clear', tip: 'Bring back what AC cleared', run: undoClear }];
+function drawStatus() {
+  const indicator = (text, title, onclick, look = '') => el('button', { className: `ind ${look}`, textContent: text, title, onclick });
+  const word = (text, onclick) => indicator(text, '', onclick, 'word');
+  const angles = Object.keys(SETTINGS.angle[2]), next = angles[(angles.indexOf(set('angle')) + 1) % 3];
+  const space = el('span', { className: 'space' });
+  const parts = page === 'Menu' ? [space, word('Settings', () => openPage('Settings'))]
+    : page === 'Settings' ? [space, word('Restore defaults', () => { state.settings = defaults().settings; save(); draw(); }), word('Close', () => openPage(null))]
+      : [!isBase() && [indicator(set('angle'), 'Change angle unit', () => { state.settings.angle = next; save(); drawStatus(); }),
+        indicator(set('number'), 'Number format', () => openPage('Settings')), indicator(set('io'), 'Input and output', () => openPage('Settings')),
+        state.memory.M && state.memory.M !== '0' && indicator('M', 'M holds a value', () => openMemory(false))],
+      el('span', { className: 'shift-sign', textContent: 'S' })];
+  $('status').replaceChildren(el('button', { className: 'menukey', 'aria-label': 'Menu', onclick: () => openPage('Menu') },
+    svg('14 14', '<path d="M0 0h4v4H0zM5 0h4v4H5zM10 0h4v4h-4zM0 5h4v4H0zM5 5h4v4H5zM10 5h4v4h-4zM0 10h4v4H0zM5 10h4v4H5zM10 10h4v4h-4z"/>')),
+  el('h1', { textContent: page ?? state.mode }), ...parts.flat().filter(Boolean));
 }
 function draw() {
-  const calculating = ['Calculate', 'Complex', 'Matrix', 'Vector'].includes(state.mode);
-  document.body.className = calculating ? '' : 'form';
-  $('modes').replaceChildren(...MODES.map((mode, i) => el('button', { onclick: () => go(mode), title: `Alt+${'123456789ABC'[i]}`,
-    ...(mode === state.mode && { 'aria-current': 'page' }) }, mode, el('kbd', { textContent: '123456789ABC'[i] }))),
-  el('button', { className: 'settings', onclick: openSettings }, 'Settings'));
   work = null;
+  optn = null;
   select(null);
-  $('panel').replaceChildren();
-  $('entry').replaceChildren();
-  drawStatus();
-  drawKeys();
-  if (calculating) { openEntry(); drawTape(); }
-  SCREENS[state.mode]?.();
-  if (!calculating && !['Base-N', 'Table', 'Spreadsheet'].includes(state.mode)) $('panel').querySelector('input.cell')?.focus();
+  $('view').replaceChildren();
+  drawPage(); drawDeck(); drawOptn();
+  if (SCREENS[state.mode]) SCREENS[state.mode](); else $('view').append(LOG, ENTRY);
+  if (isWorksheet()) { openEntry(); drawTape(); }
+  else $('view').querySelector('.pane input.cell')?.focus();
 }
-function go(mode) { state.mode = mode; replay = 0; save(); draw(); }
+function go(mode) { state.mode = mode; page = null; replay = 0; save(); draw(); }
 
-$('actions').append(...ACTIONS.map(([label, title, action], i) => el('button', { title, tabIndex: -1,
-  onmousedown: e => e.preventDefault(), onclick: action }, label, el('kbd', { textContent: `F${i + 1}` }))));
-// Clicking an empty part of the screen keeps the cursor where it was
-$('screen').addEventListener('mousedown', event => {
-  if (!event.target.closest('math-field, input, select, button, label')) event.preventDefault();
+$('view').addEventListener('focusin', event => { if (event.target.matches('math-field, input:not([aria-label="Range to fill"])')) target = event.target; });
+$('view').addEventListener('input', clearMessage);
+// Clicking keys, or an empty part of the display, keeps the cursor where it was
+for (const id of ['screen', 'deck']) $(id).addEventListener('mousedown', event => {
+  if (!event.target.closest('math-field, input, select')) event.preventDefault();
 });
+addEventListener('mousedown', event => { if (optn && !event.target.closest('#optn, .op')) toggleOptn(); });
+
+let holding = null;
+const release = () => {
+  clearTimeout(holding);
+  if (holding) setShift(false);
+  holding = null;
+};
+addEventListener('keyup', event => { if (event.key === 'Shift') release(); });
+addEventListener('blur', release);
 addEventListener('keydown', event => {
-  const action = /^F(\d+)$/.exec(event.key);
-  if (action && ACTIONS[action[1] - 1] && !$('dialog').open) { event.preventDefault(); ACTIONS[action[1] - 1][2](); }
-  const mode = event.altKey && '123456789ABC'.indexOf(event.code.replace(/Digit|Key|Numpad/, ''));
-  if (event.altKey && mode >= 0 && !$('dialog').open) { event.preventDefault(); event.stopPropagation(); go(MODES[mode]); }
+  if ($('dialog').open) return;
+  const { key: name, code } = event, take = () => { event.preventDefault(); event.stopPropagation(); };
+  if (name === 'Shift') {
+    // Wait a moment, so typing ( does not flash the second functions
+    if (!event.repeat && !shift) holding = setTimeout(() => setShift(true), 300);
+    return;
+  }
+  const shifted = shift || event.shiftKey;
+  release();
+  const pick = PICKS.indexOf(code.replace(/Digit|Key|Numpad/, '')), plain = !event.ctrlKey && !event.altKey && !event.metaKey;
+  if (event.altKey && MODES[pick]) { take(); go(MODES[pick]); }
+  else if (name === 'F10') { take(); openPage('Menu'); }
+  else if (name === 'Escape' && (page || optn)) { take(); page ? openPage(null) : toggleOptn(); }
+  else if (page) { if (page === 'Menu' && plain && MODES[pick]) { take(); go(MODES[pick]); } }
+  else if (name === 'F7') { take(); toggleOptn(); }
+  else if (name === 'Escape') { take(); pressKey(...CLEAR, shifted); }
+  else if (/^F[1-6]$/.test(name)) { take(); pressKey(...commands()[name[1] - 1], shifted); }
+  else if (optn && plain && pick >= 0) { take(); pickOptn(pick); }
+  else if (optn) toggleOptn();
 }, { capture: true });
 
 customElements.whenDefined('math-field').then(() => {

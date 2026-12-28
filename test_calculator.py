@@ -1,6 +1,11 @@
 """Known answers. The ones marked (manual) are worked examples from Casio's fx-991EX guide."""
-import pytest
+import math
+from statistics import NormalDist
 
+import pytest
+import sympy as sp
+
+import engine
 from modes import handle
 
 SETUP = {'angle': 'Deg', 'io': 'MathI/MathO', 'format': 'Norm', 'digits': 1}
@@ -139,8 +144,8 @@ def test_statistics():
 def test_distribution():
     d = lambda type, **more: rows(ask('distribution', type=type, **more))
     assert d('Normal PD', fields={'x': '36', 'σ': '2', 'μ': '35'})['f(36)'] == '0.1760326634'  # manual
-    assert d('Normal CD', fields={'Lower': '-1.96', 'Upper': '1.96', 'σ': '1', 'μ': '0'})['P'] == '0.9500042097'
-    assert d('Normal CD', fields={'Lower': '110', 'Upper': '', 'σ': '10', 'μ': '100'})['P'] == '0.1586552539'
+    assert d('Normal CD', fields={'Lower': '-1.96', 'Upper': '1.96', 'σ': '1', 'μ': '0'})['P(-1.96\\le X\\le 1.96)'] == '0.9500042097'
+    assert d('Normal CD', fields={'Lower': '110', 'Upper': '', 'σ': '10', 'μ': '100'})['P(110\\le X)'] == '0.1586552539'
     assert d('Inverse Normal', tail='Left', fields={'Area': '0.975', 'σ': '1', 'μ': '0'})['x'] == '1.959963985'
     r = d('Binomial CD', fields={'x': '3', 'N': '20', 'p': '0.25'})
     assert (r[r'P(X\le 3)'][:6], r[r'P(X\ge 3)'][:6]) == ('0.2251', '0.9087')  # tables: .2252, 1 - .0913
@@ -166,3 +171,123 @@ def test_spreadsheet():
     reply = ask('spreadsheet', cells=cells)['cells']
     assert (reply['A2']['latex'], reply['A3']['latex']) == ('6', '8')
     assert reply['B1']['error'] == 'Circular ERROR'
+
+
+# ---------- every function against Python's own maths ----------
+
+ONE_NUMBER = {
+    'sinh': math.sinh, 'cosh': math.cosh, 'tanh': math.tanh, 'asinh': math.asinh, 'acosh': math.acosh,
+    'atanh': math.atanh, 'ln': math.log, 'log': math.log10, 'exp': math.exp, 'sqrt': math.sqrt, 'cbrt': math.cbrt,
+    'Abs': abs, 'Int': math.trunc, 'Intg': math.floor, 'Rnd': lambda x: x,
+    'P': NormalDist().cdf, 'Q': lambda t: abs(NormalDist().cdf(t) - 0.5), 'R': lambda t: NormalDist().cdf(-t),
+}
+SEVERAL = {'GCD(12,18)': '6', 'LCM(12,18)': '36', 'Sum(1,2,6)': '9', 'Mean(1,2,6)': '3', 'Min(4,-2)': '-2', 'Max(4,-2)': '4'}
+OTHER_TESTS = {'Det', 'Trn', 'Ref', 'Rref', 'Identity', 'Angle', 'UnitV', 'Arg', 'Conjg', 'ReP', 'ImP', 'RanInt'}
+
+
+def value(text, **more):
+    """The full value of an answer, or None for an error."""
+    reply = ask('calculate', more.pop('setup', {}), text=text, mode='calculate', **more)
+    return float(sp.sympify(reply['answers'][0]['value'])) if 'answers' in reply else None
+
+
+def python_value(function, x):
+    try:
+        return pytest.approx(function(x), rel=1e-9, abs=1e-12)
+    except ValueError:
+        return None
+
+
+@pytest.mark.parametrize('x', [0, 1, -1, 0.5, -0.5, 2.5, -7, 30, 45, 60, 100, 0.001])
+def test_every_function(x):
+    trig = {}
+    for unit, half_turn in {'Deg': 180, 'Rad': math.pi, 'Gra': 200}.items():
+        for name in ('sin', 'cos', 'tan'):
+            trig[name, unit] = lambda x, f=getattr(math, name), h=half_turn: f(x * math.pi / h)
+            trig['a' + name, unit] = lambda x, f=getattr(math, 'a' + name), h=half_turn: f(x) * h / math.pi
+    checks = {**{(name, 'Deg'): f for name, f in ONE_NUMBER.items()}, **trig}
+    assert {name for name, _ in checks} | {t.split('(')[0] for t in SEVERAL} | OTHER_TESTS == set(engine.FUNCTIONS)
+    for (name, unit), function in checks.items():
+        if (name, unit, x) == ('tan', 'Gra', 100):
+            continue
+        assert value(f'{name}({x})', setup={'angle': unit}) == python_value(function, x), (name, unit)
+
+
+@pytest.mark.parametrize('text, answer', SEVERAL.items())
+def test_functions_of_several_numbers(text, answer):
+    assert calc(text) == answer
+
+
+def test_array_and_complex_functions():
+    m = {'MatA': [['1', '2'], ['3', '4']], 'VctA': [['1'], ['0']], 'VctB': [['1'], ['1']]}
+    grid = lambda *rows: r'\begin{bmatrix}' + r'\\'.join('&'.join(row) for row in rows) + r'\end{bmatrix}'
+    for text, answer in {'Trn(MatA)': grid('13', '24'), 'Ref(MatA)': grid('12', '01'), 'Rref(MatA)': grid('10', '01'),
+                         'Identity(2)': grid('10', '01'), 'Det(MatA)': '-2'}.items():
+        assert calc(text, 'matrix', matrices=m) == answer
+    assert calc('Angle(VctA,VctB)', 'vector', matrices=m) == '45'
+    assert calc('UnitV(VctA)', 'vector', matrices=m) == grid('1', '0')
+    for text, answer in {'Arg(i)': '90', 'Conjg(2+3i)': '2-3i', 'ReP(2+3i)': '2', 'ImP(2+3i)': '3'}.items():
+        assert calc(text, 'complex') == answer
+    assert calc('RanInt(1,2)') in ('1', '2')
+
+
+# ---------- bugs found by testing ----------
+
+@pytest.mark.parametrize('text, setup, answer', [
+    (r'2\dfrac34', {}, r'\frac{11}{4}'),
+    ('1{,}5', {}, 'Syntax ERROR'),  # was 15
+    (r'\int_{0}^{1\EE^{-6}}\sqrt{x}\,dx', {}, r'6.666666667\times10^{-10}'),
+    (r'\frac{d}{dx}\left(\frac{1}{x}\right)\Big|_{x=0.01}', {}, '-10000'),
+    (r'\frac{d}{dx}\left(\sin\left(x\right)\right)\Big|_{x=1000}', RAD, '0.5623790763'),
+    (r'\frac{d}{dx}\left(e^{-x^{2}}\right)\Big|_{x=0.00001}', {}, r'-2\times10^{-5}'),
+    (r'\frac{d}{dx}\left(x^{2}\right)\Big|_{x=0}', {}, '0'),
+    (r'\frac{d}{dx}\left(\frac{1}{x}\right)\Big|_{x=0}', {}, 'Math ERROR'),
+    (r'2\degree30\prime', RAD, "2^\\circ 30' 0''"),
+    (r'2\degree30\prime1.5\doubleprime', {'decimalMark': 'Comma'}, "2^\\circ 30' 1{,}5''"),
+    (r'\sin\left(30\degree0\prime\right)', {}, r'\frac{1}{2}'),
+    ('123456', {'engineer': True, 'format': 'Fix', 'digits': 2}, r'123.46\mathrm{k}'),
+    ('R(10)', {}, r'7.619853024\times10^{-24}'), ('R(99999)', {}, '0'), ('Q(-1)', {}, '0.3413447461'),
+    ('log(-2,1)', {}, 'Math ERROR'),
+])
+def test_fixed_answers(text, setup, answer):
+    assert calc(text, setup=setup) == answer
+
+
+def test_e_is_only_standard_form_in_one_line_input():
+    assert value('2e+1', line=False) == pytest.approx(2 * math.e + 1)
+    assert value('2e+1', line=True) == 20
+
+
+def test_fixed_complex_answers():
+    assert calc(r'\left(1+\sqrt{2}\right)i', 'complex') == r'\left(1+\sqrt{2}\right)i'
+    assert calc(r'\ln\left(-1\right)', 'complex') == r'\pi i'
+    assert calc(r'\frac{d}{dx}\left(\ln\left(x\right)+x\right)', 'complex') == r'1 + \frac{1}{x}'
+    assert calc(r'6.63\EE^{-34}i', 'complex') == r'6.63\times10^{-34}i'
+
+
+@pytest.mark.parametrize('text, start, answer', [
+    ('x*10^15=3', '0', r'3\times10^{-15}'), ('3x=4.8*10^-19', '0', r'1.6\times10^{-19}'), ('ln(x)=-30', '1', r'9.357622969\times10^{-14}'),
+    ('x^2=2*10^30', '1', r'1.414213562\times10^{15}'), ('x^2=10^-20', '1', r'1\times10^{-10}'), ('x^3=0', '1', '0'), ('x^3-3x^2+3x-1=0', '5', '1'),
+])
+def test_solve_any_size(text, start, answer):
+    assert rows(ask('solve', text=text, variable='x', start=start)).get('x') == answer
+
+
+def test_solve_without_a_solution():
+    assert "Can't solve" in ask('solve', text='e^(-x)=0', variable='x', start='0')['error']  # was 230.26
+
+
+def test_letters_for_calc():
+    letters = lambda text, line: ask('variables', text=text, line=line)['names']
+    assert letters('x nCr 2 + x*3E5 + Ans', True) == ['x']
+    assert letters(r'\int_{0}^{A}2\,dx+\MatA', False) == ['A']
+
+
+def test_small_upper_tails():
+    r = rows(ask('distribution', type='Poisson CD', fields={'x': '50', 'λ': '3'}))
+    assert r[r'P(X\ge 50)'] == r'1.248535487\times10^{-42}'
+
+
+def test_base_n_lowest_number():
+    assert ask('base_n', base='DEC', text='-2147483648')['bases']['HEX'] == '80000000'
+    assert ask('base_n', base='DEC', text='2147483648')['error'] == 'Math ERROR'

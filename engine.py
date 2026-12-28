@@ -64,7 +64,7 @@ def tidy_real(v):
             return sp.Add(*[c * r for c, r in terms])
         v = to_float(v)
     nearest = sp.Integer(round(v)) if abs(v) < 10**15 else None
-    if nearest and abs(v - nearest) < sp.Float('1e-19') * abs(nearest):
+    if nearest is not None and abs(v - nearest) <= sp.Float('1e-19') * abs(nearest):
         return nearest
     return v
 
@@ -83,15 +83,15 @@ def tidy(v, env):
     elif v.has(sp.I) or v.is_real is not True:
         re_part, im_part = (v if v.is_Add or v.is_Mul else to_float(v)).as_real_imag()
         re_part, im_part = tidy_real(re_part), tidy_real(im_part)
-        if abs(to_float(im_part)) < 1e-20:
+        if abs(to_float(im_part)) < 1e-20 * abs(to_float(re_part)):
             im_part = sp.Integer(0)
     else:
         re_part, im_part = tidy_real(v), sp.Integer(0)
     if im_part != 0 and not env.complex:
         math_error()
-    for part in (re_part, im_part):
-        if abs(to_float(part)) >= sp.Integer(10)**100:
-            math_error()
+    if max(abs(to_float(re_part)), abs(to_float(im_part))) >= 1e100:
+        math_error()
+    re_part, im_part = (0 if abs(to_float(part)) < 1e-99 else part for part in (re_part, im_part))
     return re_part + im_part * sp.I
 
 
@@ -125,10 +125,12 @@ def add(a, b, env):
     if is_matrix(a) and a.shape != b.shape:
         raise CalcError('Dimension ERROR')
     total = a + b
+    if is_matrix(a) or env.symbolic:
+        return total
     # Hide rounding dust such as ln(e) - 1 = 1e-26
-    if not is_matrix(a) and total.is_Float and abs(total) < abs(to_float(a)) * sp.Float('1e-20'):
-        return sp.Integer(0)
-    return total
+    parts = total.as_real_imag() if env.complex else (total, 0)
+    real, imaginary = (0 if p and p.is_Float and abs(p) < abs(to_float(a)) * sp.Float('1e-20') else p for p in parts)
+    return real + imaginary * sp.I
 
 
 def multiply(a, b, env):
@@ -154,7 +156,7 @@ def dot(a, b):
 
 
 def divide(a, b, env):
-    if is_matrix(b) or (not env.symbolic and b == 0):
+    if is_matrix(b) or (not env.symbolic and b.is_zero):
         math_error()
     return a / b
 
@@ -168,10 +170,11 @@ def power(a, b, env):
         if b not in (-1, 2, 3) or (b == -1 and a.det() == 0):
             math_error()
         return a**b
-    if is_matrix(b) or (a == 0 and sp.re(b) <= 0):
+    # sympy says 0.0 == 0 is false, so ask is_zero
+    if is_matrix(b) or (a.is_zero and sp.re(b) <= 0):
         math_error()
-    if a == 0:
-        return a
+    if a.is_zero:
+        return sp.Integer(0)
     size = sp.re(b) * sp.log(abs(to_float(a)), 10)
     if size >= 100:
         math_error()
@@ -220,7 +223,7 @@ def plain(fn):
 
 
 def log(env, a, base=None):
-    if a == 0 or base in (0, 1):
+    if a.is_zero or base in (0, 1) or (base is not None and base.is_negative and not env.complex):
         math_error()
     return sp.log(a) if base is None else sp.log(a) / sp.log(base)
 
@@ -275,7 +278,7 @@ FUNCTIONS = {
     'sinh': plain(sp.sinh), 'cosh': plain(sp.cosh), 'tanh': plain(sp.tanh),
     'asinh': plain(sp.asinh), 'acosh': plain(sp.acosh), 'atanh': plain(sp.atanh),
     'ln': log, 'exp': lambda env, a: power(sp.E, a, env),
-    'log': lambda env, a, b=None: log(env, a, 10) if b is None else log(env, b, a),
+    'log': lambda env, a, b=None: log(env, a, sp.Integer(10)) if b is None else log(env, b, a),
     'sqrt': plain(sp.sqrt), 'cbrt': lambda env, a: power(a, sp.Rational(1, 3), env),
     'Abs': absolute, 'Int': plain(lambda a: sp.Integer(int(a))), 'Intg': plain(sp.floor),
     'GCD': whole(sp.gcd), 'LCM': whole(sp.lcm), 'Rnd': round_to_display,
@@ -285,8 +288,8 @@ FUNCTIONS = {
     'Identity': whole(lambda n: sp.eye(int(n)) if 1 <= n <= 4 else math_error()),
     'Angle': angle_between, 'UnitV': plain(lambda v: v / v.norm()),
     'Arg': argument, 'Conjg': plain(sp.conjugate), 'ReP': plain(sp.re), 'ImP': plain(sp.im),
-    'P': plain(lambda t: normal_area(-mp.inf, t)), 'Q': plain(lambda t: normal_area(0, t)),
-    'R': plain(lambda t: normal_area(t, mp.inf)),
+    'P': plain(lambda t: normal_area(-mp.inf, t)), 'Q': plain(lambda t: abs(normal_area(0, t))),
+    'R': plain(lambda t: normal_area(-mp.inf, -t)),
     'Sum': plain(lambda *a: sum(a)), 'Mean': plain(lambda *a: sum(a) / sp.Integer(len(a))),
     'Min': plain(min), 'Max': plain(max),
 }
@@ -332,14 +335,16 @@ def integrate(body, low, high, env):
     low, high = to_mp(low), to_mp(high)
     f = number_function(body, env)
     points = mp.linspace(low, high, 5)
+    pieces = list(zip(points, points[1:]))
+    size = mp.fsum(abs(gauss(lambda x: abs(f(x)), a, b)) for a, b in pieces)  # what counts as a small error
     try:
-        value = mp.fsum(split_integral(f, a, b, gauss(f, a, b)) for a, b in zip(points, points[1:]))
+        value = mp.fsum(split_integral(f, a, b, gauss(f, a, b), size) for a, b in pieces)
     except CalcError:
         # The curve may still have a finite area up to a vertical edge, like 1/sqrt(x) from 0
         value, error = mp.quad(f, points, error=True)
-        if error > 1e-9 * max(1, abs(value)):
+        if error > 1e-9 * abs(value):
             raise
-    return near_fraction(sp.Float(value, DIGITS))
+    return near_fraction(sp.Float(value, DIGITS), size * mp.mpf('1e-15'))
 
 
 GAUSS_POINTS = mp.calculus.quadrature.GaussLegendre(mp.mp).calc_nodes(3, mp.mp.prec)
@@ -350,15 +355,15 @@ def gauss(f, low, high):
     return half * mp.fsum(w * f(middle + half * x) for x, w in GAUSS_POINTS)
 
 
-def split_integral(f, low, high, whole, depth=45):
+def split_integral(f, low, high, whole, size, depth=45):
     """Keep cutting where the curve is awkward, such as the corner of |x - 1|."""
     cut = low + (high - low) * mp.mpf('0.382')  # off centre, so 1/x from -1 to 1 cannot cancel out
     left, right = gauss(f, low, cut), gauss(f, cut, high)
-    if abs(left + right - whole) < 1e-13 * max(1, abs(whole)):
+    if abs(left + right - whole) <= 1e-13 * size:
         return left + right
     if depth == 0:
         raise CalcError('Time Out: this integral does not settle')
-    return split_integral(f, low, cut, left, depth - 1) + split_integral(f, cut, high, right, depth - 1)
+    return split_integral(f, low, cut, left, size, depth - 1) + split_integral(f, cut, high, right, size, depth - 1)
 
 
 def differentiate(body, at, env):
@@ -366,15 +371,30 @@ def differentiate(body, at, env):
         return sp.diff(body(env.with_x(x_symbol, symbolic=True)), x_symbol)
     f = number_function(body, env)
     at = to_mp(at)
-    h = max(1, abs(at)) * mp.mpf('1e-4')
-    slope = (8 * (f(at + h) - f(at - h)) - (f(at + 2 * h) - f(at - 2 * h))) / (12 * h)
-    return near_fraction(sp.Float(slope, DIGITS))
+    f(at)  # an error here means there is no gradient either
+    best, error, last = None, mp.inf, None
+    for k in range(22):  # shorten the step, and keep the answer that settles best
+        h = max(1, abs(at)) * mp.mpf('0.0137') / 5**k
+        try:
+            slope = (8 * (f(at + h) - f(at - h)) - (f(at + 2 * h) - f(at - 2 * h))) / (12 * h)
+        except CalcError:
+            continue
+        if last is not None and abs(slope - last) < error:
+            best, error = slope, abs(slope - last)
+        elif best is not None and error < 1e-9 * abs(best):
+            break  # settled, and now rounding is making it worse
+        last = slope
+    if best is None or error > 1e-6 * max(1, abs(best)):
+        math_error()
+    return near_fraction(sp.Float(best, DIGITS), error)
 
 
-def near_fraction(v):
+def near_fraction(v, error=0):
     """Numerical methods leave tiny errors, so 0.33333333333334 becomes 1/3."""
+    if abs(v) <= 100 * error:
+        return sp.Integer(0)
     guess = sp.Rational(str(v)).limit_denominator(1000)
-    return guess if abs(v - guess) < 1e-12 * max(1, abs(v)) else v
+    return guess if abs(v - guess) < 1e-12 * abs(v) else v
 
 
 def add_up(body, low, high, env, product=False):
@@ -405,7 +425,7 @@ CELL = re.compile(r'\$?[A-E]\$?\d+')
 REPLACE = [
     (r'\\operatorname\{\\mathrm\{(\w+)\}\}', r'\\operatorname{\1}'),  # how the editor writes names
     (r'\\placeholder\{[^}]*\}', ''), (r'\\(left|right|[bB]igg?[lr]?)(?![a-zA-Z])', ''),
-    (r'\\[,!;: ]|~|\{,\}', ' '), (r'\\EE\^?', 'ᴇ'), (r'\\Ran', 'Ran#'),
+    (r'\\[,!;: ]|~', ' '), (r'\{,\}', ','), (r'\\EE\^?', 'ᴇ'), (r'\\Ran', 'Ran#'),
     (r'\\frac\{d\}\{dx\}', 'δ'), (r'\\(lvert|rvert|vert)', '|'),
     (r'\\(sin|cos|tan)(h?)\^(\{-1\})', r'a\1\2'), (r'\\arc(sin|cos|tan)', r'a\1'),
     (r'\\sqrt\[', '√['), (r'\\doubleprime|\^\{\\prime\\prime\}|\'\'|"|″', '″'),
@@ -428,8 +448,8 @@ def tokenize(text, cells=False):
 class Parser:
     """Recursive descent, loosest operator first. Every method returns a function of env."""
 
-    def __init__(self, text, cells=False):
-        self.line = '\\' not in text and '{' not in text
+    def __init__(self, text, cells=False, line=None):
+        self.line = '\\' not in text and '{' not in text if line is None else line
         if self.line:  # 3e5 or 3E5; in a spreadsheet E5 is a cell
             text = re.sub(r'(?<=\d)[e%s](?=[+-]?\d)' % ('' if cells else 'E'), 'ᴇ', text)
         self.tokens = tokenize(text, cells)
@@ -572,7 +592,7 @@ class Parser:
                 math_error()
             value *= sp.Integer(10)**int((sign or '') + digits)
         if self.take('dfrac'):
-            top, bottom = self.group(), self.group()
+            top, bottom = self.argument(), self.argument()
             return lambda env: tidy(value + divide(top(env), bottom(env), env), env)
         return lambda env: value
 
@@ -744,8 +764,8 @@ def unknown(name):
     raise CalcError(f'{name} has not been defined')
 
 
-def parse(text, cells=False):
-    parser = Parser(text, cells)
+def parse(text, cells=False, line=None):
+    parser = Parser(text, cells, line)
     return parser.finish(parser.sum())
 
 
@@ -794,14 +814,14 @@ def punctuate(text, setup):
 
 def decimal_latex(v, setup, shift=None):
     """shift counts presses of the ENG key; None means the normal layout."""
-    d = rounded(v, setup)
+    d, size = rounded(v, setup), significant(as_decimal(v), 10).adjusted()
     kind, n = setup.get('format', 'Norm'), int(setup.get('digits', 1))
-    if shift is None and setup.get('engineer') and d and -15 <= d.adjusted() < 21:
+    if shift is None and setup.get('engineer') and -15 <= size < 21:
         shift = 0
-    if shift is not None and d:
-        d = significant(as_decimal(v), 10)
-        exponent = d.adjusted() // 3 * 3 - 3 * shift
-        text = punctuate(strip(d.scaleb(-exponent)), setup)
+    if shift is not None and v != 0:
+        exponent = size // 3 * 3 - 3 * shift
+        d = rounded(v / sp.Integer(10)**exponent, setup)
+        text = punctuate(strip(d) if kind == 'Norm' else f'{d:f}', setup)
         if setup.get('engineer') and (exponent in ENG_SYMBOLS or exponent == 0):
             return text + (f'\\mathrm{{{ENG_SYMBOLS[exponent]}}}' if exponent else '')
         return f'{text}\\times10^{{{exponent}}}'
@@ -849,11 +869,12 @@ def exact_latex(v, setup, mixed=False):
     return f'{sign}\\frac{{{top}}}{{{bottom}}}'
 
 
-def sexagesimal(v):
+def sexagesimal(v, setup):
+    v = v * Env(setup).to_rad * 180 / sp.pi
     seconds = significant(abs(as_decimal(v)) * 3600, 15).quantize(Decimal('0.01'), ROUND_HALF_UP)
     minutes, seconds = divmod(seconds, 60)
     degrees, minutes = divmod(minutes, 60)
-    return f"{'-' if v < 0 else ''}{degrees:f}^\\circ {minutes:f}' {strip(seconds)}''"
+    return f"{'-' if v < 0 else ''}{degrees:f}^\\circ {minutes:f}' {punctuate(strip(seconds), setup)}''"
 
 
 def factors(v):
@@ -867,7 +888,7 @@ def real_latex(v, setup, view='std', shift=0):
     if view == 'eng':
         return decimal_latex(v, setup, shift)
     if view == 'dms':
-        return sexagesimal(v)
+        return sexagesimal(v, setup)
     if view == 'fact':
         return factors(v)
     exact_first = setup.get('io', 'MathI/MathO').endswith('MathO') or setup.get('io') == 'LineI/LineO'
@@ -876,6 +897,12 @@ def real_latex(v, setup, view='std', shift=0):
         if text := exact_latex(v, setup, mixed):
             return text
     return decimal_latex(v, setup)
+
+
+def bracketed(text):
+    """1+√2 needs brackets before i, but a fraction or 10^{-5} does not."""
+    is_sum = not text.startswith('\\frac') and re.search(r'.[+-](?!\d+\})', text)
+    return f'\\left({text}\\right)' if is_sum else text
 
 
 def latex(v, setup, view='std', shift=0):
@@ -892,7 +919,7 @@ def latex(v, setup, view='std', shift=0):
         return show(re_part)
     if setup.get('complex') == 'r∠θ':
         env = Env(setup, mode='complex')
-        return f'{show(tidy(sp.Abs(v), env))}\\angle {show(tidy(argument(env, v), env))}'
-    size = '' if abs(im_part) == 1 else show(abs(im_part))
+        return f'{bracketed(show(tidy(sp.Abs(v), env)))}\\angle {show(tidy(argument(env, v), env))}'
+    size = '' if abs(im_part) == 1 else bracketed(show(abs(im_part)))
     sign = '-' if im_part < 0 else '+' if re_part != 0 else ''
-    return (show(re_part) if re_part != 0 else '') + sign + size + 'i'
+    return ((show(re_part) if re_part != 0 else '') + sign + size + 'i').replace('\\pii', '\\pi i')
