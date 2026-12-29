@@ -13,7 +13,7 @@ Needs Python with sympy, GTK 4 and WebKitGTK 6.
 
 ## Packages
 
-Download them from [Releases](https://github.com/Sushil2700/Academic-Calculator/releases):
+**Download them from [Releases](https://github.com/Sushil2700/Academic-Calculator/releases):**
 
 | System | File | To install |
 | --- | --- | --- |
